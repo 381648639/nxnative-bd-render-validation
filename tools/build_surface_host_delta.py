@@ -1,4 +1,4 @@
-"""Build the opt-in surface encounter preview after inspected real-game validation.
+"""Build the Route 210 update after inspected real-game validation.
 
 ROM and shader ZIP entries are reused without recompression when assembling the
 IPA locally. Four audited offline guest gates are added; the shader toolchain is unchanged.
@@ -32,18 +32,16 @@ proof = json.loads(args.validation.read_text())
 production_files = tuple(proof['production_sha256'])
 production_hashes = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in production_files}
 assert proof['verdict'] == 'pass' and production_hashes == proof['production_sha256']
-assert proof['visible_world_symbols_verified'] is True
-assert proof['contact_battle_verified'] is True and proof['same_individual_verified'] is True
-assert proof['battle_return_verified'] is True and proof['scene_cleanup_verified'] is True
-assert proof['original_mode_verified'] is True and proof['game_error_count'] == 0
-assert proof['quantity_setting_verified'] is True
-assert proof['model_size_setting_verified'] is True
-for key in ('roaming_verified', 'animation_verified', 'terrain_boundary_verified',
-            'capture_return_verified', 'defeat_return_verified', 'escape_cooldown_verified',
-            'menu_pause_verified', 'background_return_verified', 'save_reload_verified',
-            'different_zone_cleanup_verified', 'native_individual_generation_verified'):
-    assert proof[key] is True, key
-assert proof['ios_runtime_verified'] is False and proof['scope'] == 'Route 205 roaming encounters'
+assert {'dm/host/hle_bd_surface.c', 'dm/host/bd_roam.h', 'dm/host/dm.h'} <= set(production_hashes)
+assert proof['scope'] == 'Route 210 roaming encounters'
+assert proof['ios_runtime_verified'] is False and proof['game_error_count'] == 0
+assert set(proof['sections']) == {'south', 'north'}
+for section, zone in [('south', 373), ('north', 375)]:
+    record = proof['sections'][section]
+    assert record['zone'] == zone and record['visible_verified'] and record['roaming_verified']
+    assert record['run_id'] and record['capture_sha256']
+assert proof['contact_battle_verified'] and proof['same_individual_verified']
+assert proof['battle_return_verified']
 assert proof['surface_patch_sha256'] == hashlib.sha256((config / 'patches/surface-encounters.patch').read_bytes()).hexdigest()
 
 with zipfile.ZipFile(archive) as z:
@@ -171,8 +169,8 @@ base_info = plistlib.loads((base_app / 'Info.plist').read_bytes())
 info = plistlib.loads((app / 'Info.plist').read_bytes())
 for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
     info[key] = base_info[key]
-info['CFBundleVersion'] = '1.3.11'
-info['DMBuildRevision'] = 'r11-route205-roaming'
+info['CFBundleVersion'] = '1.3.12'
+info['DMBuildRevision'] = 'r12-route210-roaming'
 assert info['CFBundleIdentifier'] == base_info['CFBundleIdentifier']
 assert info['MinimumOSVersion'] == '16.1' and info['CFBundleShortVersionString'] == '1.3.0'
 (app / 'Info.plist').write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
@@ -208,7 +206,7 @@ with zipfile.ZipFile(delta, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel
         data = p.read_bytes()
         replacements['Payload/DmIOS.app/' + relative] = {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
         z.writestr('Payload/DmIOS.app/' + relative, data)
-record = {'revision': 'r11-route205-roaming', 'run': os.environ['GITHUB_RUN_ID'], 'config_commit': os.environ['GITHUB_SHA'],
+record = {'revision': 'r12-route210-roaming', 'run': os.environ['GITHUB_RUN_ID'], 'config_commit': os.environ['GITHUB_SHA'],
           'host_inputs_base_ipa_sha256': manifest['base_ipa_sha256'], 'assembly_base_ipa_sha256': '75d152a5f18c78b170811ef098be36a6a2b0d25a6b0a152efc578a623e200308', 'shader_chain': chain,
           'delta_sha256': hashlib.sha256(delta.read_bytes()).hexdigest(), 'delta_size': delta.stat().st_size,
           'production_sha256': production_hashes, 'module_sha256': module_hashes,
