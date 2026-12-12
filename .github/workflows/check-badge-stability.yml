@@ -1,4 +1,4 @@
-name: Validate Route 205/207 surface encounters
+name: Validate Route 205 surface encounters
 
 on:
   workflow_dispatch:

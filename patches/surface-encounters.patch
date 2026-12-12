@@ -12,8 +12,8 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,307 @@
-+// Optional Route 205/207 surface encounters for the verified Brilliant Diamond build.
+@@ -0,0 +1,319 @@
++// Optional Route 205 surface encounters for the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. This prototype
 +// supports ordinary grass and uses the game's own weighted slots and day table.
 +#include "hle.h"
@@ -21,11 +21,12 @@
 +#include <stddef.h>
 +#define BD_LAYER_NAME_TO_LAYER 0x26b4380
 +
-+enum { BD_SURFACE_OBS = 36, BD_SURFACE_MAX = 2 };
++enum { BD_SURFACE_OBS = 36, BD_SURFACE_MAX = 12 };
 +typedef struct { float x, y, z; } bd_vec3;
 +typedef struct { int x, y; } bd_grid;
 +typedef struct { bd_vec3 point, normal; unsigned face; float distance, uv[2]; int collider; } bd_hit;
-+typedef struct { int mons, min, max; } bd_slot;
++// Original MonsLv metadata and native copies order maxlv, minlv, monsNo.
++typedef struct { int max, min, mons; } bd_slot;
 +typedef struct {
 +    uint32_t party, operation, object, transform;
 +    bd_vec3 position;
@@ -35,7 +36,7 @@
 +} bd_symbol;
 +static uint8_t *bd_base;
 +static bd_symbol bd_symbols[BD_SURFACE_MAX];
-+static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask;
++static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask, bd_limit = 6;
 +static uint64_t bd_next_spawn, bd_next_trace;
 +static const char *bd_position_failure;
 +static int bd_trace;
@@ -81,8 +82,10 @@
 +    if (bd_enabled < 0) {
 +        const char *option = getenv("DM_SURFACE_ENCOUNTERS");
 +        bd_enabled = option && !strcmp(option, "route205");
++        const char *count = getenv("DM_SURFACE_COUNT");
++        if (count && (!strcmp(count, "2") || !strcmp(count, "4") || !strcmp(count, "6") || !strcmp(count, "8") || !strcmp(count, "12"))) bd_limit = atoi(count);
 +        bd_trace = getenv("DM_SURFACE_TRACE") != NULL;
-+        if (bd_enabled) LOG("[surface] Route 205/207 prototype requested; at most %d symbols", BD_SURFACE_MAX);
++        if (bd_enabled) LOG("[surface] Route 205 prototype requested; at most %d nearby symbols", bd_limit);
 +    }
 +    if (!bd_enabled) return 0;
 +    if (bd_base) return 1;
@@ -136,7 +139,9 @@
 +    bd_grid grid = BD_FN(0x1d50aa0, bd_grid, void *, void *)(player, NULL);
 +    static const signed char offsets[][2] = {
 +        {0,-2}, {-2,0}, {2,0}, {0,2}, {-2,-2}, {2,-2}, {-2,2}, {2,2},
-+        {0,-3}, {-3,0}, {3,0}, {0,3}, {-1,-3}, {1,-3}, {-3,-1}, {3,1}
++        {0,-3}, {-3,0}, {3,0}, {0,3}, {-1,-3}, {1,-3}, {-3,-1}, {3,1},
++        {-2,-4}, {0,-4}, {2,-4}, {-4,-2}, {4,-2}, {-4,0}, {4,0}, {-4,2}, {4,2}, {-2,4}, {0,4}, {2,4},
++        {-4,-4}, {4,-4}, {-4,4}, {4,4}, {-2,-6}, {0,-6}, {2,-6}, {-6,-2}, {6,-2}, {-6,0}, {6,0}, {-6,2}, {6,2}, {-2,6}, {0,6}, {2,6}
 +    };
 +    for (unsigned k = 0; k < sizeof offsets / sizeof *offsets; k++) {
 +        bd_grid candidate = {grid.x + offsets[k][0], grid.y + offsets[k][1]};
@@ -174,6 +179,7 @@
 +    if (index < 0 || index >= 12) return 0;
 +    bd_slot data;
 +    memcpy(&data, (uint8_t *)slots + 0x20 + index * sizeof data, sizeof data);
++    if (bd_trace) LOG("[surface] slot species=%d level=%d-%d", data.mons, data.min, data.max);
 +    if (data.mons <= 0 || data.mons > 493 || data.min < 1 || data.max > 100 || data.max < data.min) return 0;
 +    void *player_party = BD_FN(0x2ce2b50, void *, void *)(NULL);
 +    void *lead = player_party ? BD_FN(0x20556f0, void *, void *, unsigned, void *)(player_party, 0, NULL) : NULL;
@@ -249,7 +255,7 @@
 +    int zone = BD_FN(0x2ceea50, int, void *)(NULL);
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) if (!bd_symbols[i].mons) bd_poll_symbol(&bd_symbols[i]);
 +    if (zone != bd_zone) { bd_clear_all("zone change"); bd_zone = zone; bd_battle = 0; LOG("[surface] entered zone=%d", zone); }
-+    if (zone != 359 && zone != 361 && zone != 364) return bd_original_check(manager);
++    if (zone != 359 && zone != 361) return bd_original_check(manager);
 +    if (bd_battle) { bd_clear_all("returned from battle"); bd_battle = 0; }
 +    if (((uint8_t *)manager)[0x120] || ((uint8_t *)manager)[0x121]) return bd_original_check(manager);
 +    void *player = BD_FN(0x1f0a9e0, void *, void *)(NULL);
@@ -271,6 +277,10 @@
 +        bd_poll_symbol(symbol);
 +        void *object = bd_get(symbol->object);
 +        if (symbol->loaded && !bd_alive(object)) bd_clear_symbol(symbol);
++        if (symbol->loaded && bd_distance2(symbol->position, position) > 196.0f) {
++            LOG("[surface] despawn distant species=%d", symbol->mons);
++            bd_clear_symbol(symbol);
++        }
 +        if (symbol->loaded) {
 +            ready++;
 +            if (fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) < 0.64f && now - symbol->ready > 1000000000ull) {
@@ -287,8 +297,10 @@
 +    // A scene's menus and events keep their existing controller. Spawn work is
 +    // issued only in this field-control callback, after the script update.
 +    if (now >= bd_next_spawn) {
-+        for (int i = 0; i < BD_SURFACE_MAX; i++) if (!bd_symbols[i].mons && !bd_symbols[i].operation) {
-+            if (bd_request_symbol(&bd_symbols[i], player, position)) bd_next_spawn = now + 1000000000ull;
++        // Limit candidate work even when the current grass patch is full.
++        bd_next_spawn = now + 1000000000ull;
++        for (int i = 0; i < bd_limit; i++) if (!bd_symbols[i].mons && !bd_symbols[i].operation) {
++            bd_request_symbol(&bd_symbols[i], player, position);
 +            break;
 +        }
 +    }

@@ -138,11 +138,13 @@ def capture(name):
     print('No completed game frame for capture', name, flush=True)
 
 def publish_status():
-    tail = log.read_bytes()[-24000:].decode(errors='replace') if log.exists() else ''
+    whole_log = log.read_bytes().decode(errors='replace') if log.exists() else ''
+    tail = whole_log[-24000:]
     (evidence / 'status.json').write_text(json.dumps({
         'last_id': last_id, 'elapsed': round(time.monotonic() - began),
         'pid': process.pid, 'returncode': process.poll(), 'log_tail': tail,
-        'shots': [p.name for p in shots.glob('*.png')]
+        'shots': [p.name for p in shots.glob('*.png')],
+        'surface_tail': [line for line in whole_log.splitlines() if '[surface]' in line][-32:]
     }, indent=2) + '\n')
     upload(evidence / 'status.json')
     (evidence / 'events.json').write_text(json.dumps(events, indent=2) + '\n')
