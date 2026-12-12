@@ -12,7 +12,7 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,516 @@
 +// Optional Route 205 and 210 surface encounters for the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
@@ -332,14 +332,30 @@
 +    }
 +    void *object = BD_FN(0x268aa90, void *, void *, void *)(prefab, NULL);
 +    symbol->object = bd_keep(object);
-+    void *transform = BD_FN(0x26b18d0, void *, void *, void *)(object, NULL);
-+    symbol->transform = bd_keep(transform);
++    if (!bd_alive(object)) {
++        bd_clear_symbol(symbol);
++        bd_release_operation(symbol);
++        return;
++    }
++    // A reused prefab can produce an inactive clone. Activate the clone before
++    // using BaseEntity's cached transform or animation state initialized by Awake.
++    if (!BD_FN(0x26b1a10, int, void *, void *)(object, NULL)) {
++        if (bd_trace) LOG("[surface] activating inactive model clone species=%d", symbol->mons);
++        BD_FN(0x26b19c0, void, void *, int, void *)(object, 1, NULL);
++    }
 +    if (!bd_entity_type) bd_entity_type=bd_keep(BD_FN(0x2b1e1d0,void *,void *,void *)(bd_string("FieldPokemonEntity, Assembly-CSharp"),NULL));
 +    void *entity=bd_entity_type?BD_FN(0x26a8240,void *,void *,void *,void *)(object,bd_get(bd_entity_type),NULL):NULL;
-+    if (!bd_alive(entity)) {
-+        LOG("[surface] missing native field entity; restoring ordinary encounters");
-+        bd_clear_symbol(symbol); bd_release_operation(symbol); return;
++    // Unlike GameObject.get_transform, this getter also initializes the
++    // BaseEntity cache that SetPositionDirect dereferences.
++    void *transform = bd_alive(entity)
++        ? BD_FN(0x1d66e50, void *, void *, void *)(entity, NULL) : NULL;
++    if (!bd_alive(transform) || !BD_FN(0x26b1a60, int, void *, void *)(object, NULL)) {
++        LOG("[surface] field model initialization failed for species=%d", symbol->mons);
++        bd_clear_symbol(symbol);
++        bd_release_operation(symbol);
++        return;
 +    }
++    symbol->transform = bd_keep(transform);
 +    symbol->entity=bd_keep(entity);
 +    BD_FN(0x1d67740,void,void *,bd_vec3,void *)(entity,symbol->position,NULL);
 +    bd_vec3 scale = {symbol->scale, symbol->scale, symbol->scale};
