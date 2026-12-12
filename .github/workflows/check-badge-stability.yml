@@ -50,10 +50,11 @@ jobs:
             git -C nxnative apply --check "../build-config/patches/$patch.patch"
             git -C nxnative apply "../build-config/patches/$patch.patch"
           done
+          python3 build-config/tests/test_surface_roaming.py nxnative
           python3 - <<'PY'
           import hashlib, json, os
           from pathlib import Path
-          files = ['dm/gfx/nvn/nvn_pipeline_cache.m', 'dm/gfx/nvn/nvn_mtl_legacy.inc', 'dm/host/hle_unity_screen.c', 'dm/host/hle_unity_quality.c', 'dm/ios/Sources/front_ios.m', 'dm/host/hle_bd_surface.c']
+          files = ['dm/gfx/nvn/nvn_pipeline_cache.m', 'dm/gfx/nvn/nvn_mtl_legacy.inc', 'dm/host/hle_unity_screen.c', 'dm/host/hle_unity_quality.c', 'dm/ios/Sources/front_ios.m', 'dm/host/hle_bd_surface.c', 'dm/host/bd_roam.h']
           files += [p.as_posix() for p in Path('nxnative/dm/gfx/nvn').glob('nvn_compile_queue.*')]
           files = [p.removeprefix('nxnative/') for p in files]
           record = {'variant': os.environ['VALIDATION_VARIANT'], 'production_sha256': {p: hashlib.sha256((Path('nxnative') / p).read_bytes()).hexdigest() for p in files}}

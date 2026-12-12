@@ -12,25 +12,27 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,487 @@
 +// Optional Route 205 surface encounters for the verified Brilliant Diamond build.
-+// Native entry points are mapped from the original IL2CPP tokens. This prototype
-+// supports ordinary grass and uses the game's own weighted slots and day table.
++// Native entry points are mapped from the original IL2CPP tokens. Ordinary
++// grass uses native encounter plans/party creation, with bounded field roaming.
 +#include "hle.h"
++#include "bd_roam.h"
 +#include <math.h>
 +#include <stddef.h>
 +#define BD_LAYER_NAME_TO_LAYER 0x26b4380
 +
 +enum { BD_SURFACE_OBS = 36, BD_SURFACE_MAX = 12 };
-+typedef struct { float x, y, z; } bd_vec3;
 +typedef struct { int x, y; } bd_grid;
 +typedef struct { bd_vec3 point, normal; unsigned face; float distance, uv[2]; int collider; } bd_hit;
 +// Original MonsLv metadata and native copies order maxlv, minlv, monsNo.
 +typedef struct { int max, min, mons; } bd_slot;
 +typedef struct {
-+    uint32_t party, operation, object, transform;
++    uint32_t party, operation, object, transform, entity, animation;
 +    bd_vec3 position;
++    bd_roam roam;
 +    int mons, level, loaded;
++    int idle_index, walk_index, playing;
 +    float scale;
 +    uint64_t requested, ready;
 +} bd_symbol;
@@ -38,7 +40,10 @@
 +static bd_symbol bd_symbols[BD_SURFACE_MAX];
 +static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask, bd_limit = 6;
 +static float bd_visual_scale = 1.5f;
-+static uint64_t bd_next_spawn, bd_next_trace;
++static uint64_t bd_next_spawn, bd_next_trace, bd_last_tick;
++static uint32_t bd_entity_type;
++static int bd_obstacle_mask;
++static bd_vec3 bd_player_position;
 +static const char *bd_position_failure;
 +static int bd_trace;
 +static __thread int bd_calling_original;
@@ -124,6 +129,8 @@
 +    void *object = bd_get(symbol->object);
 +    if (bd_alive(object)) BD_FN(0x268b1f0, void, void *, void *)(object, NULL);
 +    bd_drop(&symbol->transform);
++    bd_drop(&symbol->animation);
++    bd_drop(&symbol->entity);
 +    bd_drop(&symbol->object);
 +    bd_drop(&symbol->party);
 +    // Outstanding asynchronous requests are retained until completion. They are
@@ -134,8 +141,103 @@
 +static void bd_clear_all(const char *why) {
 +    bd_hide_all();
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) bd_clear_symbol(&bd_symbols[i]);
-+    bd_next_spawn = guest_ns() + 2500000000ull;
++    bd_next_spawn = guest_ns() + (bd_battle ? 8000000000ull : 2500000000ull);
++    bd_last_tick = 0;
 +    LOG("[surface] cleared symbols: %s", why);
++}
++
++static int bd_ground(bd_vec3 *position, float height) {
++    bd_vec3 origin = {position->x,height+1.0f,position->z}, down = {0,-1,0};
++    bd_hit hit = {0};
++    if (!BD_FN(0x2c1d320,int,bd_vec3,bd_vec3,bd_hit *,float,int,void *)(origin,down,&hit,2.0f,bd_ground_mask,NULL)) return 0;
++    if (!isfinite(hit.point.y) || fabsf(hit.point.y-height)>0.25f || hit.normal.y<0.85f) return 0;
++    position->y=hit.point.y;
++    bd_grid grid=BD_FN(0x1d54ae0,bd_grid,bd_vec3,void *)(*position,NULL);
++    return bd_is_grass(grid);
++}
++static int bd_path(void *context, bd_vec3 from, bd_vec3 *to) {
++    bd_symbol *self=context;
++    float length=sqrtf(bd_distance2(from,*to));
++    if (!isfinite(length)) return 0;
++    bd_vec3 direction={0,0,0};
++    if (length>0.001f) {
++        direction.x=(to->x-from.x)/length; direction.z=(to->z-from.z)/length;
++        if (bd_obstacle_mask && BD_FN(0x18ec2f0,int,bd_vec3,float,bd_vec3,float,int,void *)(from,0.28f,direction,length,bd_obstacle_mask,NULL)) return 0;
++    }
++    int samples=(int)ceilf(length/0.2f);
++    if (samples<1) samples=1;
++    for (int k=1;k<=samples;k++) {
++        float t=(float)k/samples;
++        bd_vec3 center={from.x+(to->x-from.x)*t,from.y,from.z+(to->z-from.z)*t};
++        if (!bd_ground(&center,from.y)) return 0;
++        // A nonzero footprint prevents clipping along grass/water/ledge edges.
++        for (int side=-1;side<=1;side+=2) {
++            bd_vec3 edge={center.x+side*direction.z*0.24f,center.y,center.z-side*direction.x*0.24f};
++            if (!bd_ground(&edge,center.y)) return 0;
++        }
++        if (bd_distance2(center,bd_player_position)<1.44f && fabsf(center.y-bd_player_position.y)<0.7f) return 0;
++        for (int j=0;j<BD_SURFACE_MAX;j++) {
++            bd_symbol *other=&bd_symbols[j];
++            if (other!=self && other->mons && bd_distance2(center,other->position)<0.81f && fabsf(center.y-other->position.y)<0.7f) return 0;
++        }
++        to->y=center.y;
++    }
++    return 1;
++}
++
++// Reuse the original grass plan and party builders, rather than constructing a
++// basic PokemonParam. This retains native lead/repel, form, shiny, held-item,
++// IV, nature and ability rules. The surface population has its own spawn clock.
++typedef struct {
++    int trainer; uint8_t spray, cancel; uint16_t pad0;
++    int lead_level; uint8_t egg; uint8_t pad1[3]; int ability;
++    uint32_t pad2; void *form; int unown; uint32_t pad3;
++} bd_spa;
++_Static_assert(sizeof(bd_spa)==40 && offsetof(bd_spa,form)==24,"ENC_FLD_SPA ABI");
++static void *bd_generate_party(void *manager) {
++    void *table=BD_FN(0x2cd1150,void *,int,void *)(bd_zone,NULL);
++    void *ground=table?bd_ptr(table,0x18):NULL;
++    if (!ground || bd_int(ground,0x18)!=12) return NULL;
++    void *player_party=BD_FN(0x2ce2b50,void *,void *)(NULL);
++    void *lead=player_party?BD_FN(0x20556f0,void *,void *,unsigned,void *)(player_party,0,NULL):NULL;
++    if (!lead) return NULL;
++    bd_spa spa={0};
++    BD_FN(0x19b3eb0,void,void *,void *,bd_spa *,void *)(lead,table,&spa,NULL);
++    if (BD_FN(0x1f08ac0,int,void *)(NULL)) {
++        spa.spray=1; spa.lead_level=1;
++        int count=bd_int(player_party,0x18);
++        for (int i=0;i<count && i<6;i++) {
++            void *member=BD_FN(0x20556f0,void *,void *,unsigned,void *)(player_party,i,NULL);
++            if (!member || BD_FN(0x2049370,int,void *,int,void *)(member,2,NULL) || BD_FN(0x2043bd0,int,void *,void *)(member,NULL)) continue;
++            spa.lead_level=BD_FN(0x2043e30,int,void *,void *)(member,NULL); break;
++        }
++    }
++    // Initialize exactly the metadata usage referenced by FieldEncount_Check.
++    static int initialized;
++    if (!initialized) {
++        BD_FN(0x2afad0,void,unsigned)(bd_int(bd_ptr(bd_base,0x4b90aa0),0));
++        initialized=1;
++    }
++    void *result=BD_FN(0x2afc50,void *,void *)(bd_ptr(bd_ptr(bd_base,0x4b90ab0),0));
++    uint32_t result_root=bd_keep(result);
++    BD_FN(0x19b2c70,void,void *,void *)(result,NULL);
++    void *slots=BD_FN(0x2757e60,void *,void *,void *)(ground,NULL);
++    uint32_t slots_root=bd_keep(slots);
++    BD_FN(0x19b61a0,void,void **,void *,void *)(&slots,table,NULL);
++    if (BD_FN(0x1f09d60,int,void *)(NULL) && bd_zone==BD_FN(0x17da6f0,int,void *)(NULL)) {
++        void *swarm=bd_ptr(table,0x20);
++        if (swarm && bd_int(swarm,0x18)>=2) memcpy((uint8_t *)slots+0x20,(uint8_t *)swarm+0x20,24);
++    }
++    BD_FN(0x19b6380,void,void **,void *,void *)(&slots,table,NULL);
++    // All eight integer arguments fit registers on Switch and Apple arm64.
++    int valid=BD_FN(0x19b6e30,int,void *,int,bd_spa,void *,int,int,void **,void *)(lead,0,spa,slots,0,1,&result,NULL);
++    bd_drop(&slots_root);
++    if (!valid) { bd_drop(&result_root); return NULL; }
++    BD_FN(0x19b4990,void,void **,bd_spa *,void *)(&result,&spa,NULL);
++    void *party=NULL; int safari=-1;
++    BD_FN(0x179e9f0,void,void *,void *,int,void **,int *,void *)(manager,result,0,&party,&safari,NULL);
++    bd_drop(&result_root);
++    return party;
 +}
 +
 +static int bd_pick_position(void *player, bd_vec3 player_pos, bd_vec3 *out) {
@@ -163,46 +265,30 @@
 +        bd_vec3 origin = {position.x, position.y + 1.5f, position.z}, direction = {0,-1,0};
 +        bd_hit hit = {0};
 +        int found = BD_FN(0x2c1d320, int, bd_vec3, bd_vec3, bd_hit *, float, int, void *)(origin, direction, &hit, 4.0f, bd_ground_mask, NULL);
-+        if (!found || fabsf(hit.point.y - player_pos.y) > 0.75f) continue;
++        if (!found || fabsf(hit.point.y - player_pos.y) > 0.25f) continue;
 +        position.y = hit.point.y;
++        bd_vec3 accepted=position;
++        if (!bd_path(NULL,position,&accepted)) continue;
 +        *out = position;
 +        return 1;
 +    }
 +    return 0;
 +}
 +
-+static int bd_request_symbol(bd_symbol *symbol, void *player, bd_vec3 player_pos) {
++static int bd_request_symbol(bd_symbol *symbol, void *manager, void *player, bd_vec3 player_pos) {
 +    if (!bd_pick_position(player, player_pos, &symbol->position)) return 0;
 +    if (bd_trace) LOG("[surface] position accepted zone=%d at=%.2f,%.2f,%.2f", bd_zone, symbol->position.x, symbol->position.y, symbol->position.z);
-+    void *table = BD_FN(0x2cd1150, void *, int, void *)(bd_zone, NULL);
-+    void *ground = table ? bd_ptr(table, 0x18) : NULL;
-+    if (!ground || bd_int(ground, 0x18) != 12) return 0;
-+    void *slots = BD_FN(0x2757e60, void *, void *, void *)(ground, NULL);
-+    BD_FN(0x19b61a0, void, void **, void *, void *)(&slots, table, NULL);
-+    int index = BD_FN(0x19b79f0, int, void *)(NULL);
-+    if (bd_trace) LOG("[surface] original slot sampler returned %d", index);
-+    if (index < 0 || index >= 12) return 0;
-+    bd_slot data;
-+    memcpy(&data, (uint8_t *)slots + 0x20 + index * sizeof data, sizeof data);
-+    if (bd_trace) LOG("[surface] slot species=%d level=%d-%d", data.mons, data.min, data.max);
-+    if (data.mons <= 0 || data.mons > 493 || data.min < 1 || data.max > 100 || data.max < data.min) return 0;
-+    void *player_party = BD_FN(0x2ce2b50, void *, void *)(NULL);
-+    void *lead = player_party ? BD_FN(0x20556f0, void *, void *, unsigned, void *)(player_party, 0, NULL) : NULL;
-+    if (!lead) return 0;
-+    int level = data.min + BD_FN(0x1998cb0, int, int, void *)(data.max - data.min + 1, NULL);
-+    void *param = BD_FN(0x2afc50, void *, void *)(bd_ptr(lead, 0));
-+    uint32_t param_root = bd_keep(param);
-+    BD_FN(0x2054fe0, void, void *, int, unsigned, uint64_t, void *)(param, data.mons, level, 0, NULL);
-+    void *party = BD_FN(0x2afc50, void *, void *)(bd_ptr(player_party, 0));
++    void *party=bd_generate_party(manager);
++    if (!party) return 0;
 +    symbol->party = bd_keep(party);
-+    BD_FN(0x2055d10, void, void *, void *)(party, NULL);
-+    BD_FN(0x2055fa0, int, void *, void *, void *)(party, param, NULL);
-+    bd_drop(&param_root);
-+    param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
++    void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
++    int mons=BD_FN(0x2044240,int,void *,void *)(param,NULL);
++    int level=BD_FN(0x2043e30,int,void *,void *)(param,NULL);
++    if (mons<1 || mons>493 || level<1 || level>100) { bd_clear_symbol(symbol); return 0; }
 +    int form = BD_FN(0x2044250, int, void *, void *)(param, NULL);
 +    int sex = BD_FN(0x2048540, int, void *, void *)(param, NULL);
 +    int shiny = BD_FN(0x204a500, int, void *, void *)(param, NULL);
-+    void *catalog = BD_FN(0x2cc76a0, void *, int, unsigned, int, int, int, void *)(data.mons, form, sex, shiny, 0, NULL);
++    void *catalog = BD_FN(0x2cc76a0, void *, int, unsigned, int, int, int, void *)(mons, form, sex, shiny, 0, NULL);
 +    if (!catalog) { bd_clear_symbol(symbol); return 0; }
 +    void *asset_name = bd_ptr(catalog, 0x28);
 +    if (!asset_name) { bd_clear_symbol(symbol); return 0; }
@@ -213,9 +299,9 @@
 +    symbol->scale = bd_float(catalog, 0x3c); // SheetCatalog.FieldScale, not underground scale.
 +    if (!isfinite(symbol->scale) || symbol->scale <= 0 || symbol->scale > 10) symbol->scale = 1.0f;
 +    symbol->scale *= bd_visual_scale;
-+    symbol->mons = data.mons; symbol->level = level;
++    symbol->mons = mons; symbol->level = level;
 +    symbol->requested = guest_ns();
-+    LOG("[surface] request species=%d level=%d slot=%d at=%.2f,%.2f,%.2f", symbol->mons, level, index, symbol->position.x, symbol->position.y, symbol->position.z);
++    LOG("[surface] native request species=%d level=%d sex=%d form=%d shiny=%d repel=%d at=%.2f,%.2f,%.2f", mons, level, sex, form, shiny, BD_FN(0x1f08ac0,int,void *)(NULL), symbol->position.x, symbol->position.y, symbol->position.z);
 +    return 1;
 +}
 +
@@ -241,14 +327,54 @@
 +    symbol->object = bd_keep(object);
 +    void *transform = BD_FN(0x26b18d0, void *, void *, void *)(object, NULL);
 +    symbol->transform = bd_keep(transform);
-+    BD_FN(0x299d2d0, void, void *, bd_vec3 *, void *)(transform, &symbol->position, NULL);
++    if (!bd_entity_type) bd_entity_type=bd_keep(BD_FN(0x2b1e1d0,void *,void *,void *)(bd_string("FieldPokemonEntity, Assembly-CSharp"),NULL));
++    void *entity=bd_entity_type?BD_FN(0x26a8240,void *,void *,void *,void *)(object,bd_get(bd_entity_type),NULL):NULL;
++    if (!bd_alive(entity)) {
++        LOG("[surface] missing native field entity; restoring ordinary encounters");
++        bd_clear_symbol(symbol); bd_release_operation(symbol); return;
++    }
++    symbol->entity=bd_keep(entity);
++    BD_FN(0x1d67740,void,void *,bd_vec3,void *)(entity,symbol->position,NULL);
 +    bd_vec3 scale = {symbol->scale, symbol->scale, symbol->scale};
 +    BD_FN(0x299e060, void, void *, bd_vec3 *, void *)(transform, &scale, NULL);
 +    symbol->loaded = 1; symbol->ready = guest_ns();
++    memset(&symbol->roam,0,sizeof symbol->roam);
++    symbol->roam.home=symbol->roam.position=symbol->position;
++    void *animation=BD_FN(0x1db86c0,void *,void *,void *)(entity,NULL);
++    symbol->animation=bd_keep(animation);
++    symbol->idle_index=BD_FN(0x1db8de0,int,void *,void *)(entity,NULL);
++    symbol->walk_index=BD_FN(0x1db8df0,int,void *,void *)(entity,NULL);
++    symbol->playing=-1;
 +    bd_release_operation(symbol);
 +    void *party = bd_get(symbol->party);
 +    void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
++    symbol->roam.rng=BD_FN(0x204a690,unsigned,void *,void *)(param,NULL)^0x7e59ab31u;
++    bd_roam_idle(&symbol->roam,1.0f+bd_roam_random(&symbol->roam)*2.0f);
 +    LOG("[surface] visible species=%d level=%d scale=%.3f individual=%u", symbol->mons, symbol->level, symbol->scale, BD_FN(0x204a690, unsigned, void *, void *)(param, NULL));
++}
++
++static void bd_animate(bd_symbol *symbol,int walking) {
++    void *animation=bd_get(symbol->animation);
++    int index=walking?symbol->walk_index:symbol->idle_index;
++    if (animation && index>=0 && symbol->playing!=index) {
++        BD_FN(0x211e9b0,void,void *,int,float,float,void *)(animation,index,0.2f,0.0f,NULL);
++        symbol->playing=index;
++    }
++}
++static void bd_pause(void) {
++    bd_last_tick=0;
++    for (int i=0;i<BD_SURFACE_MAX;i++) if (bd_symbols[i].loaded) bd_animate(&bd_symbols[i],0);
++}
++static int bd_repel_level(void) {
++    if (!BD_FN(0x1f08ac0,int,void *)(NULL)) return 0;
++    void *party=BD_FN(0x2ce2b50,void *,void *)(NULL);
++    if (!party) return 1;
++    int count=bd_int(party,0x18);
++    for (int i=0;i<count && i<6;i++) {
++        void *p=BD_FN(0x20556f0,void *,void *,unsigned,void *)(party,i,NULL);
++        if (p && !BD_FN(0x2049370,int,void *,int,void *)(p,2,NULL) && !BD_FN(0x2043bd0,int,void *,void *)(p,NULL)) return BD_FN(0x2043e30,int,void *,void *)(p,NULL);
++    }
++    return 1;
 +}
 +
 +static int bd_original_check(void *manager) {
@@ -262,33 +388,60 @@
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) if (!bd_symbols[i].mons) bd_poll_symbol(&bd_symbols[i]);
 +    if (zone != bd_zone) { bd_clear_all("zone change"); bd_zone = zone; bd_battle = 0; LOG("[surface] entered zone=%d", zone); }
 +    if (zone != 359 && zone != 361) return bd_original_check(manager);
-+    if (bd_battle) { bd_clear_all("returned from battle"); bd_battle = 0; }
-+    if (((uint8_t *)manager)[0x120] || ((uint8_t *)manager)[0x121]) return bd_original_check(manager);
++    if (bd_battle) { bd_clear_all("returned from battle; consumed population"); bd_next_spawn=guest_ns()+8000000000ull; bd_battle = 0; }
++    if (((uint8_t *)manager)[0x120] || ((uint8_t *)manager)[0x121] || BD_FN(0x17c63a0,int,void *)(NULL)) { bd_pause(); return bd_original_check(manager); }
++    // Partner double battles and active Poke Radar chains retain native rules.
++    if (BD_FN(0x2ccaad0,int,int,void *)(2,NULL) || BD_FN(0x19bb240,int,void *)(NULL)) {
++        int any=0; for(int i=0;i<BD_SURFACE_MAX;i++) any|=bd_symbols[i].mons;
++        if(any)bd_clear_all("native special encounter mode");
++        bd_suppress=0; bd_pause(); return bd_original_check(manager);
++    }
 +    void *player = BD_FN(0x1f0a9e0, void *, void *)(NULL);
 +    if (!bd_alive(player)) return bd_original_check(manager);
 +    void *transform = BD_FN(0x26a8120, void *, void *, void *)(player, NULL);
 +    bd_vec3 position; bd_read_position(transform, &position);
 +    if (!isfinite(position.x) || !isfinite(position.y) || !isfinite(position.z)) return bd_original_check(manager);
++    bd_player_position=position;
 +    if (!bd_ground_mask) {
 +        // Layer names come from the current scene's Unity layer map.
 +        void *name = bd_string("Ground");
 +        int layer = BD_FN(BD_LAYER_NAME_TO_LAYER, int, void *, void *)(name, NULL);
 +        if (layer >= 0 && layer < 32) bd_ground_mask = (int)(1u << layer);
 +        else return bd_original_check(manager);
++        const char *names[]={"Obstacle","Jump"};
++        for (int i=0;i<2;i++) {
++            int obstacle=BD_FN(BD_LAYER_NAME_TO_LAYER,int,void *,void *)(bd_string(names[i]),NULL);
++            if (obstacle>=0 && obstacle<32) bd_obstacle_mask|=(int)(1u<<obstacle);
++        }
++        LOG("[surface] collision layers ground=0x%x obstacle=0x%x",bd_ground_mask,bd_obstacle_mask);
 +    }
 +    int ready = 0;
 +    uint64_t now = guest_ns();
++    float dt=BD_FN(0x299c220,float,void *)(NULL);
++    if (!bd_last_tick || now-bd_last_tick>250000000ull) dt=0;
++    bd_last_tick=now;
++    int repel=bd_repel_level();
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) {
 +        bd_symbol *symbol = &bd_symbols[i];
 +        bd_poll_symbol(symbol);
 +        void *object = bd_get(symbol->object);
 +        if (symbol->loaded && !bd_alive(object)) bd_clear_symbol(symbol);
++        if (symbol->mons && symbol->level<repel) {
++            LOG("[surface] repel removed species=%d level=%d threshold=%d",symbol->mons,symbol->level,repel);
++            bd_clear_symbol(symbol);
++        }
 +        if (symbol->loaded && bd_distance2(symbol->position, position) > 196.0f) {
 +            LOG("[surface] despawn distant species=%d", symbol->mons);
 +            bd_clear_symbol(symbol);
 +        }
 +        if (symbol->loaded) {
 +            ready++;
++            bd_roam_tick(&symbol->roam,dt,bd_path,symbol);
++            symbol->position=symbol->roam.position;
++            void *entity=bd_get(symbol->entity);
++            BD_FN(0x1d67740,void,void *,bd_vec3,void *)(entity,symbol->position,NULL);
++            BD_FN(0x1d67790,void,void *,float,void *)(entity,symbol->roam.yaw,NULL);
++            bd_animate(symbol,symbol->roam.walking);
 +            // Native field-entity collision holds the player one cell away.
 +            // Contact includes that boundary; 0.8 units was unreachable.
 +            if (fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) <= 1.1025f && now - symbol->ready > 1000000000ull) {
@@ -308,7 +461,7 @@
 +        // Limit candidate work even when the current grass patch is full.
 +        bd_next_spawn = now + 1000000000ull;
 +        for (int i = 0; i < bd_limit; i++) if (!bd_symbols[i].mons && !bd_symbols[i].operation) {
-+            bd_request_symbol(&bd_symbols[i], player, position);
++            bd_request_symbol(&bd_symbols[i], manager, player, position);
 +            break;
 +        }
 +    }
@@ -317,6 +470,10 @@
 +    if (bd_trace && now >= bd_next_trace) {
 +        LOG("[surface] field zone=%d grid=%d,%d world=%.2f,%.2f,%.2f ready=%d grass=%d position=%s", zone, grid.x, grid.y, position.x, position.y, position.z, ready, bd_is_grass(grid), bd_position_failure ? bd_position_failure : "not attempted");
 +        bd_next_trace = now + 15000000000ull;
++        for (int i=0;i<BD_SURFACE_MAX;i++) if (bd_symbols[i].loaded) {
++            bd_symbol *s=&bd_symbols[i];
++            LOG("[surface] roam index=%d species=%d state=%s at=%.3f,%.3f,%.3f home=%.2f,%.2f moves=%u blocked=%u anim=%d",i,s->mons,s->roam.walking?"walk":"idle",s->position.x,s->position.y,s->position.z,s->roam.home.x,s->roam.home.z,s->roam.moves,s->roam.blocked,s->playing);
++        }
 +    }
 +    return bd_original_check(manager);
 +}
@@ -332,7 +489,10 @@
 +    }
 +    if (param == 0) registers[0] = bd_tick((void *)registers[0]);
 +    else if (param == 1) {
-+        registers[0] = bd_calling_original && bd_suppress ? 0 : (uint64_t)BD_FN(0x19b30b0, void *, void *, int, void *)((void *)registers[0], (int)registers[1], NULL);
++        void *result=BD_FN(0x19b30b0,void *,void *,int,void *)((void *)registers[0],(int)registers[1],NULL);
++        // Roaming legendaries and other special plans must reach the native
++        // setup path even when ordinary grass is owned by visible symbols.
++        registers[0]=(uint64_t)(bd_calling_original && bd_suppress && result && bd_int(result,0x10)==0 ? NULL : result);
 +    } else if (param == 2) { bd_hide_all(); bd_battle = 1; }
 +    else if (param == 3) { bd_clear_all("scene transition"); bd_zone = -1; }
 +}
@@ -340,3 +500,71 @@
 +__attribute__((constructor)) static void bd_surface_attach(void) {
 +    gate_obs_set(BD_SURFACE_OBS, bd_surface_gate);
 +}
+--- /dev/null
++++ b/dm/host/bd_roam.h
+@@ -0,0 +1,65 @@
++// Small deterministic field-wander controller; no dependency on the guest RNG.
++#ifndef BD_ROAM_H
++#define BD_ROAM_H
++#include <math.h>
++#include <stdint.h>
++typedef struct { float x, y, z; } bd_vec3;
++typedef struct {
++    bd_vec3 home, position, target;
++    float yaw, remaining, speed;
++    uint32_t rng;
++    int walking;
++    unsigned moves, blocked;
++} bd_roam;
++typedef int (*bd_roam_path)(void *, bd_vec3, bd_vec3 *);
++static float bd_roam_distance2(bd_vec3 a, bd_vec3 b) {
++    float x = a.x-b.x, z = a.z-b.z;
++    return x*x+z*z;
++}
++static float bd_roam_random(bd_roam *r) {
++    uint32_t x = r->rng ? r->rng : 1;
++    x ^= x << 13; x ^= x >> 17; x ^= x << 5; r->rng = x;
++    return (x >> 8) * (1.0f / 16777216.0f);
++}
++static void bd_roam_idle(bd_roam *r, float delay) {
++    r->walking = 0; r->remaining = delay;
++}
++// Path callbacks must check the swept segment, including ground under both
++// sides of the model. Rechecking each step also handles moving NPCs/crowds.
++static void bd_roam_tick(bd_roam *r, float dt, bd_roam_path path, void *context) {
++    if (!(dt > 0 && dt <= 0.2f) || !isfinite(dt)) return;
++    if (!r->walking) {
++        r->remaining -= dt;
++        if (r->remaining > 0) return;
++        for (int attempt = 0; attempt < 8; attempt++) {
++            float angle = bd_roam_random(r) * 6.28318530718f;
++            float distance = 0.6f + bd_roam_random(r) * 1.4f;
++            bd_vec3 target = {r->position.x + sinf(angle)*distance, r->position.y,
++                              r->position.z + cosf(angle)*distance};
++            if (bd_roam_distance2(target, r->home) > 12.25f) continue;
++            if (!path(context, r->position, &target)) { r->blocked++; continue; }
++            r->target = target; r->speed = 0.65f + 0.3f*bd_roam_random(r);
++            r->walking = 1;
++            return;
++        }
++        bd_roam_idle(r, 0.4f + bd_roam_random(r));
++        return;
++    }
++    float x = r->target.x-r->position.x, z = r->target.z-r->position.z;
++    float distance = sqrtf(x*x+z*z);
++    if (distance < 0.025f) {
++        bd_roam_idle(r, 0.8f + 2.2f*bd_roam_random(r)); return;
++    }
++    float goal = atan2f(x,z) * 57.2957795131f;
++    float turn = remainderf(goal-r->yaw, 360.0f), maxturn = dt * 240.0f;
++    r->yaw += fmaxf(-maxturn, fminf(maxturn, turn));
++    if (fabsf(turn) > 20.0f) return;
++    float step = fminf(distance, r->speed*dt);
++    bd_vec3 next = {r->position.x+x/distance*step, r->position.y,
++                    r->position.z+z/distance*step};
++    if (bd_roam_distance2(next,r->home) > 12.25f || !path(context,r->position,&next)) {
++        r->blocked++; bd_roam_idle(r,0.4f+bd_roam_random(r)); return;
++    }
++    r->position = next; r->moves++;
++}
++#endif
