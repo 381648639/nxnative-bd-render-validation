@@ -12,7 +12,7 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,489 @@
 +// Optional Route 205 surface encounters for the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
@@ -421,7 +421,6 @@
 +    // A slow renderer is still gameplay. Discard only a genuine long pause;
 +    // bound each movement step instead of freezing AI below four frames/sec.
 +    if (!bd_last_tick || now-bd_last_tick>2000000000ull) dt=0;
-+    else if (isfinite(dt) && dt>0.1f) dt=0.1f;
 +    bd_last_tick=now;
 +    int repel=bd_repel_level();
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) {
@@ -505,7 +504,7 @@
 +}
 --- /dev/null
 +++ b/dm/host/bd_roam.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,66 @@
 +// Small deterministic field-wander controller; no dependency on the guest RNG.
 +#ifndef BD_ROAM_H
 +#define BD_ROAM_H
@@ -535,7 +534,8 @@
 +// Path callbacks must check the swept segment, including ground under both
 +// sides of the model. Rechecking each step also handles moving NPCs/crowds.
 +static void bd_roam_tick(bd_roam *r, float dt, bd_roam_path path, void *context) {
-+    if (!(dt > 0 && dt <= 0.2f) || !isfinite(dt)) return;
++    if (!(dt > 0 && dt <= 2.0f) || !isfinite(dt)) return;
++    dt=fminf(dt,0.1f);
 +    if (!r->walking) {
 +        r->remaining -= dt;
 +        if (r->remaining > 0) return;

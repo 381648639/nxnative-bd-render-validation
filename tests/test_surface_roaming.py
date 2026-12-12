@@ -28,7 +28,7 @@ static bd_roam run(int fps) {
     return r;
 }
 int main(void) {
-    bd_roam r=run(30); run(60);
+    bd_roam r=run(30); run(60); run(2);
     // A menu/background gap cannot teleport or age the FSM.
     bd_roam before=r;
     bd_roam_tick(&r,60,bounded,0); assert(!memcmp(&r,&before,sizeof r));
@@ -46,7 +46,7 @@ int main(void) {
     for(int i=0;i<60;i++)bd_roam_tick(&b,1.0f/60,bounded,0);
     assert(fabsf(a.position.z-.8f)<.001f);
     assert(fabsf(a.position.z-b.position.z)<.001f);
-    puts("PASS: 30/60 fps wandering, leash, obstacle recheck, pause and timestep bounds");
+    puts("PASS: 2/30/60 fps wandering, leash, obstacle recheck, pause and timestep bounds");
 }
 '''
 with tempfile.TemporaryDirectory() as folder:
