@@ -12,7 +12,7 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,322 @@
 +// Optional Route 205 surface encounters for the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. This prototype
 +// supports ordinary grass and uses the game's own weighted slots and day table.
@@ -139,6 +139,7 @@
 +    bd_grid grid = BD_FN(0x1d50aa0, bd_grid, void *, void *)(player, NULL);
 +    static const signed char offsets[][2] = {
 +        {0,-2}, {-2,0}, {2,0}, {0,2}, {-2,-2}, {2,-2}, {-2,2}, {2,2},
++        {-1,-1}, {1,-1}, {-1,1}, {1,1}, {-1,-2}, {1,-2}, {-1,2}, {1,2},
 +        {0,-3}, {-3,0}, {3,0}, {0,3}, {-1,-3}, {1,-3}, {-3,-1}, {3,1},
 +        {-2,-4}, {0,-4}, {2,-4}, {-4,-2}, {4,-2}, {-4,0}, {4,0}, {-4,2}, {4,2}, {-2,4}, {0,4}, {2,4},
 +        {-4,-4}, {4,-4}, {-4,4}, {4,4}, {-2,-6}, {0,-6}, {2,-6}, {-6,-2}, {6,-2}, {-6,0}, {6,0}, {-6,2}, {6,2}, {-2,6}, {0,6}, {2,6}
@@ -153,7 +154,7 @@
 +        bd_vec3 position = {horizontal.x, player_pos.y, horizontal.y};
 +        if (bd_distance2(position, player_pos) < 2.0f) continue;
 +        int duplicate = 0;
-+        for (int j = 0; j < BD_SURFACE_MAX; j++) if (bd_symbols[j].mons && bd_distance2(position, bd_symbols[j].position) < 2.0f) duplicate = 1;
++        for (int j = 0; j < BD_SURFACE_MAX; j++) if (bd_symbols[j].mons && bd_distance2(position, bd_symbols[j].position) < 1.0f) duplicate = 1;
 +        if (duplicate) continue;
 +        bd_vec3 origin = {position.x, position.y + 1.5f, position.z}, direction = {0,-1,0};
 +        bd_hit hit = {0};
@@ -283,7 +284,9 @@
 +        }
 +        if (symbol->loaded) {
 +            ready++;
-+            if (fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) < 0.64f && now - symbol->ready > 1000000000ull) {
++            // Native field-entity collision holds the player one cell away.
++            // Contact includes that boundary; 0.8 units was unreachable.
++            if (fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) <= 1.1025f && now - symbol->ready > 1000000000ull) {
 +                void *party = bd_get(symbol->party);
 +                void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
 +                LOG("[surface] contact species=%d level=%d individual=%u", symbol->mons, symbol->level, BD_FN(0x204a690, unsigned, void *, void *)(param, NULL));

@@ -28,7 +28,16 @@ key_page=int(header['KEY_PAGE_OFF'],16)
 assert key_page&0xfff==0
 image_path=root/'main.patched.bin'
 image=bytearray(image_path.read_bytes())
+# iOS's embedded __TEXT section rounds the same rewritten module to 16 KiB.
+# Normalize only its verified zero linker tail so both platforms emit the exact
+# same gate addresses and bytes, rather than merely equivalent trampolines.
+canonical_size=85175008
+if len(image)==(canonical_size+0x3fff)&~0x3fff:
+    assert not any(image[canonical_size:]), 'Unexpected nonzero linker padding'
+    del image[canonical_size:]
+assert len(image)==canonical_size
 before=hashlib.sha256(image).hexdigest()
+assert before=='fa484b7b72cd9935c92837598c3a8ae12ac648aae5ec99f7ba1eeed426cbaf2c', 'Unrecognized rewritten main image'
 original_size=len(image)
 gates=[]
 records=[]
