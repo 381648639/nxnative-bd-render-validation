@@ -15,6 +15,36 @@ static int bounded(void *ctx,bd_vec3 from,bd_vec3 *to) {
     (void)ctx;(void)from;
     return !blocked && fabsf(to->x)<2 && fabsf(to->z)<2;
 }
+static bd_roam crowd[6];
+static int crowded(void *ctx,bd_vec3 from,bd_vec3 *to) {
+    int self=*(int *)ctx;
+    float length=sqrtf(bd_roam_distance2(from,*to));
+    float dx=length>0 ? (to->x-from.x)/length : 0;
+    float dz=length>0 ? (to->z-from.z)/length : 0;
+    int steps=(int)ceilf(length/.2f);if(steps<1)steps=1;
+    for(int k=1;k<=steps;k++) {
+        float t=(float)k/steps;
+        bd_vec3 p={from.x+(to->x-from.x)*t,0,from.z+(to->z-from.z)*t};
+        if(p.x-fabsf(dz)*.24f<-.5f || p.x+fabsf(dz)*.24f>1.5f ||
+           p.z-fabsf(dx)*.24f<-.5f || p.z+fabsf(dx)*.24f>4.5f)return 0;
+        if(bd_roam_distance2(p,(bd_vec3){0,0,2})<1.44f)return 0;
+        for(int j=0;j<6;j++)if(j!=self && bd_roam_distance2(p,crowd[j].position)<.81f)return 0;
+    }
+    return 1;
+}
+static void narrow_grass(void) {
+    bd_vec3 starts[]={{0,0,0},{0,0,4},{1,0,1},{1,0,3},{1,0,0},{1,0,4}};
+    for(unsigned seed=1;seed<=16;seed++) {
+        memset(crowd,0,sizeof crowd);
+        for(int j=0;j<6;j++) {
+            crowd[j].position=crowd[j].home=starts[j];
+            crowd[j].rng=seed*654431u+(unsigned)j*1931u;
+        }
+        for(int frame=0;frame<30*90;frame++)for(int j=0;j<6;j++)
+            bd_roam_tick(&crowd[j],1.0f/30,crowded,&j);
+        for(int j=0;j<6;j++)assert(crowd[j].moves>0);
+    }
+}
 static bd_roam run(int fps) {
     bd_roam r={.rng=12345};
     for (int i=0;i<fps*180;i++) {
@@ -29,6 +59,7 @@ static bd_roam run(int fps) {
 }
 int main(void) {
     bd_roam r=run(30); run(60); run(2);
+    narrow_grass();
     // A menu/background gap cannot teleport or age the FSM.
     bd_roam before=r;
     bd_roam_tick(&r,60,bounded,0); assert(!memcmp(&r,&before,sizeof r));
@@ -46,7 +77,7 @@ int main(void) {
     for(int i=0;i<60;i++)bd_roam_tick(&b,1.0f/60,bounded,0);
     assert(fabsf(a.position.z-.8f)<.001f);
     assert(fabsf(a.position.z-b.position.z)<.001f);
-    puts("PASS: 2/30/60 fps wandering, leash, obstacle recheck, pause and timestep bounds");
+    puts("PASS: 2/30/60 fps, six-symbol narrow grass, leash, obstacle recheck, pause and timestep bounds");
 }
 '''
 with tempfile.TemporaryDirectory() as folder:
