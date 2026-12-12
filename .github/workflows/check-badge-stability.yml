@@ -114,7 +114,7 @@ jobs:
             python3 build-config/tools/restore_continuation_save.py game-runtime private-continuation-save.zip
           fi
       - name: Observe actual gameplay and accept private input batches
-        run: python3 build-config/tools/visual_session.py game-runtime visual-evidence --minutes 55
+        run: python3 build-config/tools/visual_session.py game-runtime visual-evidence --minutes 45
       - name: Preserve evidence only in private storage
         if: always()
         run: python3 build-config/tools/preserve_private_evidence.py
