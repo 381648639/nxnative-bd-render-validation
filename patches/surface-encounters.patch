@@ -12,7 +12,7 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,489 @@
+@@ -0,0 +1,491 @@
 +// Optional Route 205 surface encounters for the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
@@ -40,7 +40,7 @@
 +static bd_symbol bd_symbols[BD_SURFACE_MAX];
 +static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask, bd_limit = 6;
 +static float bd_visual_scale = 1.5f;
-+static uint64_t bd_next_spawn, bd_next_trace, bd_last_tick;
++static uint64_t bd_next_spawn, bd_next_trace, bd_last_tick, bd_cooldown_until;
 +static uint32_t bd_entity_type;
 +static int bd_obstacle_mask;
 +static bd_vec3 bd_player_position;
@@ -142,6 +142,7 @@
 +    bd_hide_all();
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) bd_clear_symbol(&bd_symbols[i]);
 +    bd_next_spawn = guest_ns() + (bd_battle ? 8000000000ull : 2500000000ull);
++    if (bd_battle) bd_cooldown_until=bd_next_spawn;
 +    bd_last_tick = 0;
 +    LOG("[surface] cleared symbols: %s", why);
 +}
@@ -402,6 +403,7 @@
 +    bd_vec3 position; bd_read_position(transform, &position);
 +    if (!isfinite(position.x) || !isfinite(position.y) || !isfinite(position.z)) return bd_original_check(manager);
 +    bd_player_position=position;
++    int swimming=BD_FN(0x1dac820,int,void *,void *)(player,NULL);
 +    if (!bd_ground_mask) {
 +        // Layer names come from the current scene's Unity layer map.
 +        void *name = bd_string("Ground");
@@ -446,7 +448,7 @@
 +            bd_animate(symbol,symbol->roam.walking);
 +            // Native field-entity collision holds the player one cell away.
 +            // Contact includes that boundary; 0.8 units was unreachable.
-+            if (fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) <= 1.1025f && now - symbol->ready > 1000000000ull) {
++            if (!swimming && fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) <= 1.1025f && now - symbol->ready > 1000000000ull) {
 +                void *party = bd_get(symbol->party);
 +                void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
 +                LOG("[surface] contact species=%d level=%d individual=%u", symbol->mons, symbol->level, BD_FN(0x204a690, unsigned, void *, void *)(param, NULL));
@@ -468,7 +470,7 @@
 +        }
 +    }
 +    bd_grid grid = BD_FN(0x1d50aa0, bd_grid, void *, void *)(player, NULL);
-+    bd_suppress = ready > 0 && bd_is_grass(grid) && !BD_FN(0x1dac820, int, void *, void *)(player, NULL);
++    bd_suppress = (ready > 0 || now < bd_cooldown_until) && bd_is_grass(grid) && !swimming;
 +    if (bd_trace && now >= bd_next_trace) {
 +        LOG("[surface] field zone=%d grid=%d,%d world=%.2f,%.2f,%.2f ready=%d grass=%d position=%s", zone, grid.x, grid.y, position.x, position.y, position.z, ready, bd_is_grass(grid), bd_position_failure ? bd_position_failure : "not attempted");
 +        bd_next_trace = now + 15000000000ull;
