@@ -1,4 +1,4 @@
-name: Validate Route 205 surface encounters
+name: Validate surface encounters
 
 on:
   workflow_dispatch:
@@ -12,6 +12,11 @@ on:
         description: Optional private live-save release from an earlier gameplay run
         type: string
         default: ''
+      route_fixture:
+        description: Select a private Route 210 test save
+        type: choice
+        options: [default, south, north]
+        default: default
 
 permissions:
   contents: read
@@ -22,7 +27,7 @@ env:
   BD_ASSET_REPOSITORY: wanghao940607-oss/nxnative-pokemon-bd-ios-build
 
 concurrency:
-  group: bd-surface-gameplay-${{ inputs.variant }}
+  group: bd-surface-gameplay-${{ inputs.variant }}-${{ inputs.route_fixture }}
   cancel-in-progress: false
 
 jobs:
@@ -90,9 +95,10 @@ jobs:
           data['freeze_sources'] = json.loads(Path('game-runtime/freeze-sources.json').read_text())
           p.write_text(json.dumps(data, indent=2) + '\n')
           PY
-      - name: Restore the new unmodified user save
+      - name: Restore the selected private test save
         env:
           VALIDATION_SAVE_RUN: ${{ inputs.save_run }}
+          ROUTE_FIXTURE: ${{ inputs.route_fixture }}
         shell: bash
         run: |
           set -euo pipefail
@@ -109,10 +115,20 @@ jobs:
                   (Path('game-runtime/run/save') / name).write_bytes(z.read(name))
           PY
           if [ -n "$VALIDATION_SAVE_RUN" ]; then
+            test "$ROUTE_FIXTURE" = default
             [[ "$VALIDATION_SAVE_RUN" =~ ^[0-9]+$ ]]
             gh release download "bd-visual-$VALIDATION_SAVE_RUN" --repo "$BD_ASSET_REPOSITORY" --pattern live-save.zip --output private-continuation-save.zip
             python3 build-config/tools/restore_continuation_save.py game-runtime private-continuation-save.zip
           fi
+          case "$ROUTE_FIXTURE" in
+            default) ;;
+            south|north)
+              test "$(gh api "repos/$BD_ASSET_REPOSITORY" --jq .private)" = true
+              gh release download bd-route210-test-saves-v1 --repo "$BD_ASSET_REPOSITORY" --pattern "route210-$ROUTE_FIXTURE.zip" --output private-route-save.zip
+              python3 build-config/tools/restore_continuation_save.py game-runtime private-route-save.zip
+              ;;
+            *) exit 1 ;;
+          esac
       - name: Observe actual gameplay and accept private input batches
         run: python3 build-config/tools/visual_session.py game-runtime visual-evidence --minutes 45
       - name: Preserve evidence only in private storage

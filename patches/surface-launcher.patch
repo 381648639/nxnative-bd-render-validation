@@ -4,7 +4,7 @@
  DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	Game	Render scale		level=basic
  DM_SCREEN_RESOLUTION	choice	native=Original resolution,1280x720=1280 × 720 (720p),960x540=960 × 540 (540p),640x360=640 × 360 (360p)	DM_GAME_SCREEN_RESOLUTION	fixups:UNITY_SCREEN_RESOLUTION	Game	Render resolution	Changes the game view and menus before rendering. Lower resolutions reduce pixel rendering and sharpness. Applies when starting the game.	level=basic
  DM_SHADOW_QUALITY	choice	native=Original quality,balanced=Balanced,low=Low	DM_GAME_SHADOW_QUALITY	fixups:UNITY_GRAPHICS_QUALITY	Game	Shadow precision	Keeps shadows enabled with a smaller shadow map. Lower settings soften shadow edges without lowering scene or menu resolution. Applies when starting the game.	level=basic
-+DM_SURFACE_ENCOUNTERS	choice	original=Original random encounters,route205=Visible encounters (Route 205 roaming)	route205	fixups:SURFACE_ENCOUNTERS	Game	Encounter mode	Visible wild Pokemon in Route 205 grass. Other maps keep their original encounters.	level=basic
++DM_SURFACE_ENCOUNTERS	choice	original=Original random encounters,route205=Visible encounters (Routes 205 and 210)	route205	fixups:SURFACE_ENCOUNTERS	Game	Encounter mode	Roaming wild Pokemon in grass on Routes 205 and 210.	level=basic
 +DM_SURFACE_COUNT	choice	2=2,4=4,6=6,8=8,12=12	6	fixups:SURFACE_ENCOUNTERS	Game	Nearby wild Pokemon	Maximum visible wild Pokemon nearby. Small grass patches may have fewer free positions. Applies when starting the game.	level=basic
 +DM_SURFACE_SCALE	choice	1=Original size,1.5=1.5x,2=2x	1.5	fixups:SURFACE_ENCOUNTERS	Game	Wild Pokemon display size	Enlarges surface encounter models for visibility in grass. Keeps the relative size of each species. Applies when starting the game.	level=basic
  DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		level=basic
@@ -25,8 +25,8 @@
 +        "Enlarges surface encounter models for visibility in grass. Keeps the relative size of each species. Applies when starting the game.": "\u{653e}\u{5927}\u{5730}\u{8868}\u{660e}\u{96f7}\u{6a21}\u{578b}\u{ff0c}\u{4fbf}\u{4e8e}\u{5728}\u{8349}\u{4e1b}\u{4e2d}\u{8fa8}\u{8bc6}\u{3002}\u{4fdd}\u{7559}\u{7269}\u{79cd}\u{4e4b}\u{95f4}\u{7684}\u{76f8}\u{5bf9}\u{4f53}\u{578b}\u{3002}\u{542f}\u{52a8}\u{6e38}\u{620f}\u{65f6}\u{751f}\u{6548}\u{3002}",
 +        "Maximum visible wild Pokemon nearby. Small grass patches may have fewer free positions. Applies when starting the game.": "\u{9644}\u{8fd1}\u{540c}\u{65f6}\u{663e}\u{793a}\u{7684}\u{91ce}\u{751f}\u{5b9d}\u{53ef}\u{68a6}\u{4e0a}\u{9650}\u{3002}\u{8349}\u{4e1b}\u{8f83}\u{5c0f}\u{65f6}\u{6570}\u{91cf}\u{53ef}\u{80fd}\u{66f4}\u{5c11}\u{3002}\u{542f}\u{52a8}\u{6e38}\u{620f}\u{65f6}\u{751f}\u{6548}\u{3002}",
 +        "Original random encounters": "\u{6697}\u{96f7}\u{ff08}\u{539f}\u{7248}\u{ff09}",
-+        "Visible encounters (Route 205 roaming)": "\u{5730}\u{8868}\u{660e}\u{96f7}\u{ff08}205 \u{53f7}\u{9053}\u{8def}\u{81ea}\u{52a8}\u{6f2b}\u{6e38}\u{ff09}",
-+        "Visible wild Pokemon in Route 205 grass. Other maps keep their original encounters.": "\u{5728} 205 \u{53f7}\u{9053}\u{8def}\u{8349}\u{4e1b}\u{663e}\u{793a}\u{91ce}\u{751f}\u{5b9d}\u{53ef}\u{68a6}\u{ff0c}\u{5176}\u{4ed6}\u{5730}\u{56fe}\u{6cbf}\u{7528}\u{539f}\u{7248}\u{9047}\u{654c}\u{3002}",
++        "Visible encounters (Routes 205 and 210)": "\u{5730}\u{8868}\u{660e}\u{96f7}\u{ff08}205\u{3001}210 \u{53f7}\u{9053}\u{8def}\u{ff09}",
++        "Roaming wild Pokemon in grass on Routes 205 and 210.": "\u{91ce}\u{751f}\u{5b9d}\u{53ef}\u{68a6}\u{5728} 205 \u{548c} 210 \u{53f7}\u{9053}\u{8def}\u{7684}\u{8349}\u{4e1b}\u{4e2d}\u{81ea}\u{52a8}\u{6f2b}\u{6e38}\u{3002}",
          "Frame rate": "目标帧率",
          "30 fps": "30 帧/秒",
          "60 fps": "60 帧/秒",

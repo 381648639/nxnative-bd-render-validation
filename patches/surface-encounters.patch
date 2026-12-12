@@ -12,8 +12,8 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,491 @@
-+// Optional Route 205 surface encounters for the verified Brilliant Diamond build.
+@@ -0,0 +1,500 @@
++// Optional Route 205 and 210 surface encounters for the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
 +#include "hle.h"
@@ -23,6 +23,8 @@
 +#define BD_LAYER_NAME_TO_LAYER 0x26b4380
 +
 +enum { BD_SURFACE_OBS = 36, BD_SURFACE_MAX = 12 };
++enum { BD_ROUTE_205_SOUTH = 359, BD_ROUTE_205_NORTH = 361,
++       BD_ROUTE_210_SOUTH = 373, BD_ROUTE_210_NORTH = 375 };
 +typedef struct { int x, y; } bd_grid;
 +typedef struct { bd_vec3 point, normal; unsigned face; float distance, uv[2]; int collider; } bd_hit;
 +// Original MonsLv metadata and native copies order maxlv, minlv, monsNo.
@@ -77,7 +79,11 @@
 +static int bd_is_grass(bd_grid grid) {
 +    int code = 0, stop = 0;
 +    BD_FN(0x2cd3b60, void, bd_grid, int *, int *, int, void *)(grid, &code, &stop, 0, NULL);
-+    return !stop && BD_FN(0x21266e0, int, int, void *)(code, NULL);
++    if (stop) return 0;
++    if (BD_FN(0x21266e0, int, int, void *)(code, NULL)) return 1;
++    // The original encounter sampler also accepts Route 210's long grass.
++    return (bd_zone == BD_ROUTE_210_SOUTH || bd_zone == BD_ROUTE_210_NORTH)
++           && BD_FN(0x2126720, int, int, void *)(code, NULL);
 +}
 +static float bd_distance2(bd_vec3 a, bd_vec3 b) {
 +    float x = a.x - b.x, z = a.z - b.z;
@@ -94,7 +100,7 @@
 +        if (size && !strcmp(size, "1")) bd_visual_scale = 1.0f;
 +        else if (size && !strcmp(size, "2")) bd_visual_scale = 2.0f;
 +        bd_trace = getenv("DM_SURFACE_TRACE") != NULL;
-+        if (bd_enabled) LOG("[surface] Route 205 prototype requested; at most %d nearby symbols; visual size %.2fx", bd_limit, bd_visual_scale);
++        if (bd_enabled) LOG("[surface] Routes 205 and 210 enabled, count=%d, visual scale=%.2f", bd_limit, bd_visual_scale);
 +    }
 +    if (!bd_enabled) return 0;
 +    if (bd_base) return 1;
@@ -388,7 +394,10 @@
 +    int zone = BD_FN(0x2ceea50, int, void *)(NULL);
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) if (!bd_symbols[i].mons) bd_poll_symbol(&bd_symbols[i]);
 +    if (zone != bd_zone) { bd_clear_all("zone change"); bd_zone = zone; bd_battle = 0; LOG("[surface] entered zone=%d", zone); }
-+    if (zone != 359 && zone != 361) return bd_original_check(manager);
++    if (zone != BD_ROUTE_205_SOUTH && zone != BD_ROUTE_205_NORTH &&
++        zone != BD_ROUTE_210_SOUTH && zone != BD_ROUTE_210_NORTH) {
++        return bd_original_check(manager);
++    }
 +    if (bd_battle) { bd_clear_all("returned from battle; consumed population"); bd_next_spawn=guest_ns()+8000000000ull; bd_battle = 0; }
 +    if (((uint8_t *)manager)[0x120] || ((uint8_t *)manager)[0x121] || BD_FN(0x17c63a0,int,void *)(NULL)) { bd_pause(); return bd_original_check(manager); }
 +    // Partner double battles and active Poke Radar chains retain native rules.

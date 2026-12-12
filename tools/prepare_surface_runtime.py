@@ -16,7 +16,7 @@ data['env'].update(DM_SURFACE_ENCOUNTERS='route205',DM_FPS_TARGET='30',DM_OPMODE
 data['surface_sources']={
     'source_sha256':{p:hashlib.sha256((source/p).read_bytes()).hexdigest() for p in ('dm/host/hle_bd_surface.c','dm/host/dm.h')},
     'guest_patch':json.loads((patched/'surface-guest-patch.json').read_text()),
-    'scope':'Route 205 ordinary grass prototype; requires inspection, contact, return, transition and mode-off tests',
+    'scope':'Roaming encounters on Routes 205 and 210',
 }
 (runtime/'runtime.json').write_text(json.dumps(data,indent=2)+'\n')
 print('Surface runtime prepared; no modified game assets are published')
