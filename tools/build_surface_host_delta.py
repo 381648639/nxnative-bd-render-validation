@@ -141,7 +141,7 @@ assert settings['DM_SHADOW_QUALITY']['default'] == 'balanced'
 assert settings['DM_SURFACE_ENCOUNTERS']['default'] == 'route205'
 assert settings['DM_SURFACE_COUNT']['default'] == 'auto'
 assert [p[0] for p in settings['DM_SURFACE_COUNT']['options']] == ['auto', '1', '2', '3', '4', '6', '8', '12']
-assert settings['DM_SURFACE_SCALE']['default'] == '1.5'
+assert settings['DM_SURFACE_SCALE']['default'] == '1'
 assert [p[0] for p in settings['DM_SURFACE_SCALE']['options']] == ['1', '1.5', '2']
 assert [p[0] for p in settings['DM_SURFACE_ENCOUNTERS']['options']] == ['original', 'route205']
 assert [p[0] for p in settings['DM_SHADOW_QUALITY']['options']] == ['native', 'balanced', 'low']
@@ -211,7 +211,7 @@ record = {'revision': 'r13-route210-performance', 'run': os.environ['GITHUB_RUN_
           'host_inputs_base_ipa_sha256': manifest['base_ipa_sha256'], 'assembly_base_ipa_sha256': '75d152a5f18c78b170811ef098be36a6a2b0d25a6b0a152efc578a623e200308', 'shader_chain': chain,
           'delta_sha256': hashlib.sha256(delta.read_bytes()).hexdigest(), 'delta_size': delta.stat().st_size,
           'production_sha256': production_hashes, 'module_sha256': module_hashes,
-          'defaults': {'DM_OPMODE': '0', 'DM_FPS_TARGET': '30', 'DM_SCREEN_RESOLUTION': '960x540', 'DM_SHADOW_QUALITY': 'balanced', 'DM_SURFACE_ENCOUNTERS': 'route205', 'DM_SURFACE_COUNT': 'auto', 'DM_SURFACE_SCALE': '1.5'},
+          'defaults': {'DM_OPMODE': '0', 'DM_FPS_TARGET': '30', 'DM_SCREEN_RESOLUTION': '960x540', 'DM_SHADOW_QUALITY': 'balanced', 'DM_SURFACE_ENCOUNTERS': 'route205', 'DM_SURFACE_COUNT': 'auto', 'DM_SURFACE_SCALE': '1'},
           'replacements': replacements, 'surface_validation': proof, 'guest_patch': guest_patch,
           'patch_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((config / 'patches').glob('*.patch'))},
           'device_gameplay_verified': False, 'phone_power_verified': False}

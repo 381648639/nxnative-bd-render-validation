@@ -44,7 +44,7 @@
 +static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask;
 +static int bd_limit = BD_AUTO_START, bd_ceiling = BD_AUTO_MAX, bd_auto = 1;
 +static bd_density_sample bd_density;
-+static float bd_visual_scale = 1.5f;
++static float bd_visual_scale = 1.0f;
 +static uint64_t bd_next_spawn, bd_next_trace, bd_last_tick, bd_cooldown_until;
 +static uint32_t bd_entity_type;
 +static int bd_obstacle_mask;
@@ -106,7 +106,7 @@
 +            break;
 +        }
 +        const char *size = getenv("DM_SURFACE_SCALE");
-+        if (size && !strcmp(size, "1")) bd_visual_scale = 1.0f;
++        if (size && !strcmp(size, "1.5")) bd_visual_scale = 1.5f;
 +        else if (size && !strcmp(size, "2")) bd_visual_scale = 2.0f;
 +        bd_trace = getenv("DM_SURFACE_TRACE") != NULL;
 +        if (bd_enabled) LOG("[surface] Routes 205 and 210 enabled, count=%d, adaptive=%d, visual scale=%.2f", bd_limit, bd_auto, bd_visual_scale);

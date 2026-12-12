@@ -6,7 +6,7 @@
  DM_SHADOW_QUALITY	choice	native=Original quality,balanced=Balanced,low=Low	DM_GAME_SHADOW_QUALITY	fixups:UNITY_GRAPHICS_QUALITY	Game	Shadow precision	Keeps shadows enabled with a smaller shadow map. Lower settings soften shadow edges without lowering scene or menu resolution. Applies when starting the game.	level=basic
 +DM_SURFACE_ENCOUNTERS	choice	original=Original random encounters,route205=Visible encounters (Routes 205 and 210)	route205	fixups:SURFACE_ENCOUNTERS	Game	Encounter mode	Roaming wild Pokemon in grass on Routes 205 and 210.	level=basic
 +DM_SURFACE_COUNT	choice	auto=Auto (30 fps target),1=1,2=2,3=3,4=4,6=6,8=8,12=12	auto	fixups:SURFACE_ENCOUNTERS	Game	Nearby wild Pokemon	Auto adjusts the number of visible wild Pokemon based on frame rate. Choose a number to set a fixed cap.	level=basic
-+DM_SURFACE_SCALE	choice	1=Original size,1.5=1.5x,2=2x	1.5	fixups:SURFACE_ENCOUNTERS	Game	Wild Pokemon display size	Enlarges surface encounter models for visibility in grass. Keeps the relative size of each species. Applies when starting the game.	level=basic
++DM_SURFACE_SCALE	choice	1=Original size,1.5=1.5x,2=2x	1	fixups:SURFACE_ENCOUNTERS	Game	Wild Pokemon display size	Enlarges surface encounter models for visibility in grass. Keeps the relative size of each species. Applies when starting the game.	level=basic
  DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		level=basic
  DM_PRESENT_UPSCALE	choice	off=Standard,metalfx=MetalFX	off	always	Game	Upscaling	Uses more GPU time and can increase heat.
  DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	Game language		level=basic
