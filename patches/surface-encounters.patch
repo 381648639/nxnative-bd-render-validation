@@ -12,7 +12,7 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,327 @@
 +// Optional Route 205 surface encounters for the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. This prototype
 +// supports ordinary grass and uses the game's own weighted slots and day table.
@@ -37,6 +37,7 @@
 +static uint8_t *bd_base;
 +static bd_symbol bd_symbols[BD_SURFACE_MAX];
 +static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask, bd_limit = 6;
++static float bd_visual_scale = 1.5f;
 +static uint64_t bd_next_spawn, bd_next_trace;
 +static const char *bd_position_failure;
 +static int bd_trace;
@@ -84,8 +85,11 @@
 +        bd_enabled = option && !strcmp(option, "route205");
 +        const char *count = getenv("DM_SURFACE_COUNT");
 +        if (count && (!strcmp(count, "2") || !strcmp(count, "4") || !strcmp(count, "6") || !strcmp(count, "8") || !strcmp(count, "12"))) bd_limit = atoi(count);
++        const char *size = getenv("DM_SURFACE_SCALE");
++        if (size && !strcmp(size, "1")) bd_visual_scale = 1.0f;
++        else if (size && !strcmp(size, "2")) bd_visual_scale = 2.0f;
 +        bd_trace = getenv("DM_SURFACE_TRACE") != NULL;
-+        if (bd_enabled) LOG("[surface] Route 205 prototype requested; at most %d nearby symbols", bd_limit);
++        if (bd_enabled) LOG("[surface] Route 205 prototype requested; at most %d nearby symbols; visual size %.2fx", bd_limit, bd_visual_scale);
 +    }
 +    if (!bd_enabled) return 0;
 +    if (bd_base) return 1;
@@ -208,6 +212,7 @@
 +    symbol->operation = bd_keep(operation);
 +    symbol->scale = bd_float(catalog, 0x3c); // SheetCatalog.FieldScale, not underground scale.
 +    if (!isfinite(symbol->scale) || symbol->scale <= 0 || symbol->scale > 10) symbol->scale = 1.0f;
++    symbol->scale *= bd_visual_scale;
 +    symbol->mons = data.mons; symbol->level = level;
 +    symbol->requested = guest_ns();
 +    LOG("[surface] request species=%d level=%d slot=%d at=%.2f,%.2f,%.2f", symbol->mons, level, index, symbol->position.x, symbol->position.y, symbol->position.z);
