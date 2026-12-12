@@ -1,10 +1,10 @@
-name: Build the validated legacy compiler freeze candidate
+name: Build the validated surface encounter preview
 
 on:
   workflow_dispatch:
     inputs:
       validation_run:
-        description: Private new-save gameplay run with an inspected freeze-validation verdict
+        description: Private gameplay run with inspected surface-validation proof
         required: true
         type: string
 
@@ -17,7 +17,7 @@ env:
   BD_ASSET_REPOSITORY: wanghao940607-oss/nxnative-pokemon-bd-ios-build
 
 concurrency:
-  group: bd-ios-freeze-build
+  group: bd-ios-surface-build
   cancel-in-progress: false
 
 jobs:
@@ -45,12 +45,12 @@ jobs:
           test "$(gh api "repos/$BD_ASSET_REPOSITORY" --jq .private)" = true
           mkdir -p private-inputs
           gh release download bd-resolution-build-inputs-v1 --repo "$BD_ASSET_REPOSITORY" --pattern 'verified-r5-host-inputs.*' --dir private-inputs
-          gh release download "bd-visual-$VALIDATION_RUN" --repo "$BD_ASSET_REPOSITORY" --pattern freeze-validation.json --dir private-inputs
-      - name: Apply the same bounded compiler and legacy archive policy
+          gh release download "bd-visual-$VALIDATION_RUN" --repo "$BD_ASSET_REPOSITORY" --pattern surface-validation.json --dir private-inputs
+      - name: Apply the validated encounter controller and legacy rendering policy
         shell: bash
         run: |
           set -euo pipefail
-          for patch in legacy-renderer legacy-diagnostics legacy-prediction nonfinite-varyings frame-target frame-target-default unity-resolution graphics-controls stability-cache stability-hud compiler-queue; do
+          for patch in legacy-renderer legacy-diagnostics legacy-prediction nonfinite-varyings frame-target frame-target-default unity-resolution graphics-controls stability-cache stability-hud compiler-queue surface-encounters surface-launcher; do
             git -C nxnative apply --check "../build-config/patches/$patch.patch"
             git -C nxnative apply "../build-config/patches/$patch.patch"
           done
@@ -64,11 +64,11 @@ jobs:
           cd ..
           command -v xcodegen || brew install xcodegen
       - name: Build and inspect the unsigned iOS 16.1 host
-        run: python3 build-config/tools/build_freeze_host_delta.py nxnative build-config private-inputs private-inputs/freeze-validation.json private-output
+        run: python3 build-config/tools/build_surface_host_delta.py nxnative build-config private-inputs private-inputs/surface-validation.json private-output
       - name: Preserve the host delta only in private storage
         shell: bash
         run: |
           set -euo pipefail
-          tag="bd-ios-r9-host-$GITHUB_RUN_ID"
-          gh release create "$tag" --repo "$BD_ASSET_REPOSITORY" --title 'Private r9 legacy compiler candidate' --notes 'Unsigned iOS 16.1 host delta; game resources and shader chain unchanged. New-save Mac evidence is included. Device recovery remains unverified.' --prerelease
-          gh release upload "$tag" --repo "$BD_ASSET_REPOSITORY" private-output/r9-host-delta.zip private-output/r9-host-delta.json
+          tag="bd-ios-surface-host-$GITHUB_RUN_ID"
+          gh release create "$tag" --repo "$BD_ASSET_REPOSITORY" --title 'Private visible encounter preview' --notes 'iOS 16.1 host delta with four audited offline encounter gates. Inspected Mac gameplay evidence is required; iPhone gameplay remains unverified.' --prerelease
+          gh release upload "$tag" --repo "$BD_ASSET_REPOSITORY" private-output/surface-host-delta.zip private-output/surface-host-delta.json
