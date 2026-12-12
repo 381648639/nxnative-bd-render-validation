@@ -1,4 +1,4 @@
-"""Build the Route 210 update after inspected real-game validation.
+"""Build the wild encounter update after inspected real-game validation.
 
 ROM and shader ZIP entries are reused without recompression when assembling the
 IPA locally. Four audited offline guest gates are added; the shader toolchain is unchanged.
@@ -33,10 +33,10 @@ production_files = tuple(proof['production_sha256'])
 production_hashes = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in production_files}
 assert proof['verdict'] == 'pass' and production_hashes == proof['production_sha256']
 assert {'dm/host/hle_bd_surface.c', 'dm/host/bd_roam.h', 'dm/host/dm.h'} <= set(production_hashes)
-assert proof['scope'] == 'Route 210 roaming encounters'
+assert proof['scope'] == 'Ordinary wild encounters'
 assert proof['ios_runtime_verified'] is False and proof['game_error_count'] == 0
-assert set(proof['sections']) == {'south', 'north'}
-for section, zone in [('south', 373), ('north', 375)]:
+assert set(proof['sections']) == {'grass', 'cave', 'surf'}
+for section, zone in [('grass', 373), ('cave', 195), ('surf', 403)]:
     record = proof['sections'][section]
     assert record['zone'] == zone and record['visible_verified'] and record['roaming_verified']
     assert record['run_id'] and record['capture_sha256']
