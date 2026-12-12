@@ -12,8 +12,8 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,585 @@
-+// Optional Route 205 and 210 surface encounters for the verified Brilliant Diamond build.
+@@ -0,0 +1,641 @@
++// Visible encounters on ordinary land and surf terrain in the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
 +#include "hle.h"
@@ -21,15 +21,10 @@
 +#include "bd_roam.h"
 +#include <math.h>
 +#include <stddef.h>
-+#define BD_LAYER_NAME_TO_LAYER 0x26b4380
-+
 +enum { BD_SURFACE_OBS = 36, BD_SURFACE_MAX = 12 };
-+enum { BD_ROUTE_205_SOUTH = 359, BD_ROUTE_205_NORTH = 361,
-+       BD_ROUTE_210_SOUTH = 373, BD_ROUTE_210_NORTH = 375 };
++enum { BD_LAND = 0, BD_SURF = 1 };
 +typedef struct { int x, y; } bd_grid;
 +typedef struct { bd_vec3 point, normal; unsigned face; float distance, uv[2]; int collider; } bd_hit;
-+// Original MonsLv metadata and native copies order maxlv, minlv, monsNo.
-+typedef struct { int max, min, mons; } bd_slot;
 +typedef struct {
 +    uint32_t party, operation, object, transform, entity, animation;
 +    bd_vec3 position;
@@ -42,7 +37,9 @@
 +static uint8_t *bd_base;
 +static bd_symbol bd_symbols[BD_SURFACE_MAX];
 +static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask;
-+static int bd_limit = BD_AUTO_START, bd_ceiling = BD_AUTO_MAX, bd_auto = 1;
++static int bd_limit = BD_AUTO_START, bd_ceiling = BD_AUTO_MAX, bd_configured_count = BD_AUTO_MAX, bd_auto = 1;
++static int bd_habitat = -1, bd_habitat_mask;
++static int bd_water_level = -1;
 +static bd_density_sample bd_density;
 +static float bd_visual_scale = 1.0f;
 +static uint64_t bd_next_spawn, bd_next_trace, bd_last_tick, bd_cooldown_until;
@@ -79,14 +76,26 @@
 +static void bd_read_position(void *transform, bd_vec3 *position) {
 +    BD_FN(0x299d220, void, void *, bd_vec3 *, void *)(transform, position, NULL);
 +}
-+static int bd_is_grass(bd_grid grid) {
++static int bd_encounter_tile(bd_grid grid, int habitat, int *water_level) {
 +    int code = 0, stop = 0;
 +    BD_FN(0x2cd3b60, void, bd_grid, int *, int *, int, void *)(grid, &code, &stop, 0, NULL);
 +    if (stop) return 0;
-+    if (BD_FN(0x21266e0, int, int, void *)(code, NULL)) return 1;
-+    // The original encounter sampler also accepts Route 210's long grass.
-+    return (bd_zone == BD_ROUTE_210_SOUTH || bd_zone == BD_ROUTE_210_NORTH)
-+           && BD_FN(0x2126720, int, int, void *)(code, NULL);
++    // FieldEncount_Check reads the map attribute's encounter flag, then picks
++    // the land or surf table using MATR_IsWater on the same attribute.
++    const void *attribute = BD_FN(0x2cd3ed0, void *, int, void *)(code, NULL);
++    if (!attribute || !((const uint8_t *)attribute)[0x1a]) return 0;
++    int water = BD_FN(0x21267d0, int, int, void *)(code, NULL);
++    if (habitat == BD_LAND) return !water;
++    if (!water || BD_FN(0x21268f0, int, int, void *)(code, NULL)
++        || BD_FN(0x2126b20, int, int, void *)(code, NULL)) return 0;
++    int level = BD_FN(0x21268e0, int, int, void *)(code, NULL) ? 3 :
++                BD_FN(0x21268d0, int, int, void *)(code, NULL) ? 2 :
++                BD_FN(0x21268c0, int, int, void *)(code, NULL) ? 1 : 0;
++    if (water_level) {
++        *water_level = level;
++        return 1;
++    }
++    return level == bd_water_level;
 +}
 +static float bd_distance2(bd_vec3 a, bd_vec3 b) {
 +    float x = a.x - b.x, z = a.z - b.z;
@@ -97,19 +106,22 @@
 +    if (bd_enabled < 0) {
 +        const char *option = getenv("DM_SURFACE_ENCOUNTERS");
 +        bd_enabled = option && !strcmp(option, "route205");
++        const char *adaptive = getenv("DM_SURFACE_ADAPTIVE");
++        bd_auto = !adaptive || strcmp(adaptive, "0");
 +        const char *count = getenv("DM_SURFACE_COUNT");
 +        static const char *fixed_counts[] = {"1", "2", "3", "4", "6", "8", "12"};
 +        for (size_t i = 0; count && i < sizeof fixed_counts / sizeof *fixed_counts; i++) {
 +            if (strcmp(count, fixed_counts[i])) continue;
-+            bd_limit = atoi(count);
-+            bd_auto = 0;
++            bd_configured_count = atoi(count);
 +            break;
 +        }
 +        const char *size = getenv("DM_SURFACE_SCALE");
 +        if (size && !strcmp(size, "1.5")) bd_visual_scale = 1.5f;
 +        else if (size && !strcmp(size, "2")) bd_visual_scale = 2.0f;
 +        bd_trace = getenv("DM_SURFACE_TRACE") != NULL;
-+        if (bd_enabled) LOG("[surface] Routes 205 and 210 enabled, count=%d, adaptive=%d, visual scale=%.2f", bd_limit, bd_auto, bd_visual_scale);
++        bd_ceiling = bd_configured_count;
++        bd_limit = bd_auto && bd_ceiling > BD_AUTO_START ? BD_AUTO_START : bd_ceiling;
++        if (bd_enabled) LOG("[surface] Wild encounters enabled, count=%d, adaptive=%d, visual scale=%.2f", bd_limit, bd_auto, bd_visual_scale);
 +    }
 +    if (!bd_enabled) return 0;
 +    if (bd_base) return 1;
@@ -169,8 +181,14 @@
 +    if (!BD_FN(0x2c1d320,int,bd_vec3,bd_vec3,bd_hit *,float,int,void *)(origin,down,&hit,2.0f,bd_ground_mask,NULL)) return 0;
 +    if (!isfinite(hit.point.y) || fabsf(hit.point.y-height)>0.25f || hit.normal.y<0.85f) return 0;
 +    position->y=hit.point.y;
-+    bd_grid grid=BD_FN(0x1d54ae0,bd_grid,bd_vec3,void *)(*position,NULL);
-+    return bd_is_grass(grid);
++    return 1;
++}
++static int bd_valid_terrain(bd_vec3 *position, float height) {
++    // Surf symbols stay on the current water plane. The tile and sweep tests
++    // keep them away from banks, waterfall transitions and solid objects.
++    if (bd_habitat == BD_LAND && !bd_ground(position, height)) return 0;
++    bd_grid grid = BD_FN(0x1d54ae0, bd_grid, bd_vec3, void *)(*position, NULL);
++    return bd_encounter_tile(grid, bd_habitat, NULL);
 +}
 +static int bd_path(void *context, bd_vec3 from, bd_vec3 *to) {
 +    bd_symbol *self=context;
@@ -186,11 +204,11 @@
 +    for (int k=1;k<=samples;k++) {
 +        float t=(float)k/samples;
 +        bd_vec3 center={from.x+(to->x-from.x)*t,from.y,from.z+(to->z-from.z)*t};
-+        if (!bd_ground(&center,from.y)) return 0;
-+        // A nonzero footprint prevents clipping along grass/water/ledge edges.
++        if (!bd_valid_terrain(&center,from.y)) return 0;
++        // A nonzero footprint prevents clipping along terrain edges.
 +        for (int side=-1;side<=1;side+=2) {
 +            bd_vec3 edge={center.x+side*direction.z*0.24f,center.y,center.z-side*direction.x*0.24f};
-+            if (!bd_ground(&edge,center.y)) return 0;
++            if (!bd_valid_terrain(&edge,center.y)) return 0;
 +        }
 +        if (bd_distance2(center,bd_player_position)<1.44f && fabsf(center.y-bd_player_position.y)<0.7f) return 0;
 +        for (int j=0;j<BD_SURFACE_MAX;j++) {
@@ -211,10 +229,16 @@
 +    uint32_t pad2; void *form; int unown; uint32_t pad3;
 +} bd_spa;
 +_Static_assert(sizeof(bd_spa)==40 && offsetof(bd_spa,form)==24,"ENC_FLD_SPA ABI");
++static int bd_table_supports(void *table, int habitat) {
++    if (!table || bd_int(table, habitat == BD_SURF ? 0x80 : 0x14) <= 0) return 0;
++    void *slots = bd_ptr(table, habitat == BD_SURF ? 0x88 : 0x18);
++    return slots && bd_int(slots, 0x18) == (habitat == BD_SURF ? 5 : 12);
++}
++
 +static void *bd_generate_party(void *manager) {
 +    void *table=BD_FN(0x2cd1150,void *,int,void *)(bd_zone,NULL);
-+    void *ground=table?bd_ptr(table,0x18):NULL;
-+    if (!ground || bd_int(ground,0x18)!=12) return NULL;
++    if (!bd_table_supports(table, bd_habitat)) return NULL;
++    void *base_slots = bd_ptr(table, bd_habitat == BD_SURF ? 0x88 : 0x18);
 +    void *player_party=BD_FN(0x2ce2b50,void *,void *)(NULL);
 +    void *lead=player_party?BD_FN(0x20556f0,void *,void *,unsigned,void *)(player_party,0,NULL):NULL;
 +    if (!lead) return NULL;
@@ -238,16 +262,19 @@
 +    void *result=BD_FN(0x2afc50,void *,void *)(bd_ptr(bd_ptr(bd_base,0x4b90ab0),0));
 +    uint32_t result_root=bd_keep(result);
 +    BD_FN(0x19b2c70,void,void *,void *)(result,NULL);
-+    void *slots=BD_FN(0x2757e60,void *,void *,void *)(ground,NULL);
++    void *slots = bd_habitat == BD_LAND
++        ? BD_FN(0x2757e60,void *,void *,void *)(base_slots,NULL) : base_slots;
 +    uint32_t slots_root=bd_keep(slots);
-+    BD_FN(0x19b61a0,void,void **,void *,void *)(&slots,table,NULL);
-+    if (BD_FN(0x1f09d60,int,void *)(NULL) && bd_zone==BD_FN(0x17da6f0,int,void *)(NULL)) {
-+        void *swarm=bd_ptr(table,0x20);
-+        if (swarm && bd_int(swarm,0x18)>=2) memcpy((uint8_t *)slots+0x20,(uint8_t *)swarm+0x20,24);
++    if (bd_habitat == BD_LAND) {
++        BD_FN(0x19b61a0,void,void **,void *,void *)(&slots,table,NULL);
++        if (BD_FN(0x1f09d60,int,void *)(NULL) && bd_zone==BD_FN(0x17da6f0,int,void *)(NULL)) {
++            void *swarm=bd_ptr(table,0x20);
++            if (swarm && bd_int(swarm,0x18)>=2) memcpy((uint8_t *)slots+0x20,(uint8_t *)swarm+0x20,24);
++        }
++        BD_FN(0x19b6380,void,void **,void *,void *)(&slots,table,NULL);
 +    }
-+    BD_FN(0x19b6380,void,void **,void *,void *)(&slots,table,NULL);
 +    // All eight integer arguments fit registers on Switch and Apple arm64.
-+    int valid=BD_FN(0x19b6e30,int,void *,int,bd_spa,void *,int,int,void **,void *)(lead,0,spa,slots,0,1,&result,NULL);
++    int valid=BD_FN(0x19b6e30,int,void *,int,bd_spa,void *,int,int,void **,void *)(lead,0,spa,slots,bd_habitat,1,&result,NULL);
 +    bd_drop(&slots_root);
 +    if (!valid) { bd_drop(&result_root); return NULL; }
 +    BD_FN(0x19b4990,void,void **,bd_spa *,void *)(&result,&spa,NULL);
@@ -258,7 +285,7 @@
 +}
 +
 +static int bd_pick_position(void *player, bd_vec3 player_pos, bd_vec3 *out) {
-+    bd_position_failure = "no grass candidate";
++    bd_position_failure = "no encounter tile";
 +    bd_grid grid = BD_FN(0x1d50aa0, bd_grid, void *, void *)(player, NULL);
 +    static const signed char offsets[][2] = {
 +        {0,-2}, {-2,0}, {2,0}, {0,2}, {-2,-2}, {2,-2}, {-2,2}, {2,2},
@@ -269,8 +296,8 @@
 +    };
 +    for (unsigned k = 0; k < sizeof offsets / sizeof *offsets; k++) {
 +        bd_grid candidate = {grid.x + offsets[k][0], grid.y + offsets[k][1]};
-+        if (!bd_is_grass(candidate)) continue;
-+        bd_position_failure = "grass candidates failed distance or ground raycast";
++        if (!bd_encounter_tile(candidate, bd_habitat, NULL)) continue;
++        bd_position_failure = "candidates failed distance or terrain checks";
 +        // GridToPosition returns Vector2's x/y in s0/s1; world z is its y.
 +        typedef struct { float x, y; } vec2;
 +        vec2 horizontal = BD_FN(0x1d54a80, vec2, bd_grid, void *)(candidate, NULL);
@@ -279,14 +306,9 @@
 +        int duplicate = 0;
 +        for (int j = 0; j < BD_SURFACE_MAX; j++) if (bd_symbols[j].mons && bd_distance2(position, bd_symbols[j].position) < 1.0f) duplicate = 1;
 +        if (duplicate) continue;
-+        bd_vec3 origin = {position.x, position.y + 1.5f, position.z}, direction = {0,-1,0};
-+        bd_hit hit = {0};
-+        int found = BD_FN(0x2c1d320, int, bd_vec3, bd_vec3, bd_hit *, float, int, void *)(origin, direction, &hit, 4.0f, bd_ground_mask, NULL);
-+        if (!found || fabsf(hit.point.y - player_pos.y) > 0.25f) continue;
-+        position.y = hit.point.y;
 +        bd_vec3 accepted=position;
 +        if (!bd_path(NULL,position,&accepted)) continue;
-+        *out = position;
++        *out = accepted;
 +        return 1;
 +    }
 +    return 0;
@@ -318,7 +340,7 @@
 +    symbol->scale *= bd_visual_scale;
 +    symbol->mons = mons; symbol->level = level;
 +    symbol->requested = guest_ns();
-+    LOG("[surface] native request species=%d level=%d sex=%d form=%d shiny=%d repel=%d at=%.2f,%.2f,%.2f", mons, level, sex, form, shiny, BD_FN(0x1f08ac0,int,void *)(NULL), symbol->position.x, symbol->position.y, symbol->position.z);
++    LOG("[surface] native request species=%d level=%d sex=%d form=%d shiny=%d repel=%d at=%.2f,%.2f,%.2f habitat=%s", mons, level, sex, form, shiny, BD_FN(0x1f08ac0,int,void *)(NULL), symbol->position.x, symbol->position.y, symbol->position.z, bd_habitat == BD_SURF ? "surf" : "land");
 +    return 1;
 +}
 +
@@ -475,15 +497,35 @@
 +        bd_clear_all("zone change");
 +        bd_zone = zone;
 +        bd_battle = 0;
-+        if (bd_auto) { bd_limit = BD_AUTO_START; bd_ceiling = BD_AUTO_MAX; }
++        bd_cooldown_until = 0;
++        bd_habitat = -1;
++        bd_habitat_mask = 0;
++        bd_water_level = -1;
++        if (bd_auto) {
++            bd_ceiling = bd_configured_count;
++            bd_limit = bd_ceiling > BD_AUTO_START ? BD_AUTO_START : bd_ceiling;
++        }
 +        LOG("[surface] entered zone=%d", zone);
 +    }
-+    if (zone != BD_ROUTE_205_SOUTH && zone != BD_ROUTE_205_NORTH &&
-+        zone != BD_ROUTE_210_SOUTH && zone != BD_ROUTE_210_NORTH) {
++    // Each call below decides suppression only for the current player state.
++    bd_suppress = 0;
++    if (zone < 0) return bd_original_check(manager);
++    if (bd_battle) { bd_clear_all("returned from battle; consumed population"); bd_battle = 0; }
++    if (((uint8_t *)manager)[0x120] || ((uint8_t *)manager)[0x121] || BD_FN(0x17c63a0,int,void *)(NULL)) {
++        bd_pause();
 +        return bd_original_check(manager);
 +    }
-+    if (bd_battle) { bd_clear_all("returned from battle; consumed population"); bd_next_spawn=guest_ns()+8000000000ull; bd_battle = 0; }
-+    if (((uint8_t *)manager)[0x120] || ((uint8_t *)manager)[0x121] || BD_FN(0x17c63a0,int,void *)(NULL)) { bd_pause(); return bd_original_check(manager); }
++    if (bd_habitat < 0) {
++        // Safari and the Trophy Garden replace part of the native table at
++        // runtime and stay with their original encounter controllers.
++        int eligible = !BD_FN(0x17da640, int, int, void *)(zone, NULL)
++                    && !BD_FN(0x17da610, int, int, void *)(zone, NULL);
++        void *table = eligible ? BD_FN(0x2cd1150, void *, int, void *)(zone, NULL) : NULL;
++        bd_habitat_mask = bd_table_supports(table, BD_LAND) | (bd_table_supports(table, BD_SURF) << 1);
++        bd_habitat = BD_LAND;
++        if (bd_trace) LOG("[surface] encounter support zone=%d land=%d surf=%d", zone, bd_habitat_mask & 1, bd_habitat_mask >> 1);
++    }
++    if (!bd_habitat_mask) return bd_original_check(manager);
 +    // Partner double battles and active Poke Radar chains retain native rules.
 +    if (BD_FN(0x2ccaad0,int,int,void *)(2,NULL) || BD_FN(0x19bb240,int,void *)(NULL)) {
 +        int any=0; for(int i=0;i<BD_SURFACE_MAX;i++) any|=bd_symbols[i].mons;
@@ -496,16 +538,31 @@
 +    bd_vec3 position; bd_read_position(transform, &position);
 +    if (!isfinite(position.x) || !isfinite(position.y) || !isfinite(position.z)) return bd_original_check(manager);
 +    bd_player_position=position;
-+    int swimming=BD_FN(0x1dac820,int,void *,void *)(player,NULL);
++    int habitat = BD_FN(0x1dac820,int,void *,void *)(player,NULL) ? BD_SURF : BD_LAND;
++    if (habitat != bd_habitat) {
++        bd_clear_all("land/surf transition");
++        bd_cooldown_until = 0;
++        bd_habitat = habitat;
++    }
++    if (!(bd_habitat_mask & (1 << habitat))) return bd_original_check(manager);
++    bd_grid grid = BD_FN(0x1d50aa0, bd_grid, void *, void *)(player, NULL);
++    int water_level = -1;
++    int on_encounter_tile = bd_encounter_tile(grid, habitat, habitat == BD_SURF ? &water_level : NULL);
++    if (water_level != bd_water_level) {
++        bd_clear_all("water plane change");
++        bd_water_level = water_level;
++        bd_cooldown_until = 0;
++    }
++    if (habitat == BD_SURF && !on_encounter_tile) return bd_original_check(manager);
 +    if (!bd_ground_mask) {
 +        // Layer names come from the current scene's Unity layer map.
 +        void *name = bd_string("Ground");
-+        int layer = BD_FN(BD_LAYER_NAME_TO_LAYER, int, void *, void *)(name, NULL);
++        int layer = BD_FN(0x26b4380, int, void *, void *)(name, NULL);
 +        if (layer >= 0 && layer < 32) bd_ground_mask = (int)(1u << layer);
 +        else return bd_original_check(manager);
 +        const char *names[]={"Obstacle","Jump"};
 +        for (int i=0;i<2;i++) {
-+            int obstacle=BD_FN(BD_LAYER_NAME_TO_LAYER,int,void *,void *)(bd_string(names[i]),NULL);
++            int obstacle=BD_FN(0x26b4380,int,void *,void *)(bd_string(names[i]),NULL);
 +            if (obstacle>=0 && obstacle<32) bd_obstacle_mask|=(int)(1u<<obstacle);
 +        }
 +        LOG("[surface] collision layers ground=0x%x obstacle=0x%x",bd_ground_mask,bd_obstacle_mask);
@@ -538,7 +595,7 @@
 +            bd_update_pose(symbol, dt);
 +            // Native field-entity collision holds the player one cell away.
 +            // Contact includes that boundary; 0.8 units was unreachable.
-+            if (!swimming && fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) <= 1.1025f && now - symbol->ready > 1000000000ull) {
++            if (fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) <= 1.1025f && now - symbol->ready > 1000000000ull) {
 +                void *party = bd_get(symbol->party);
 +                void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
 +                LOG("[surface] contact species=%d level=%d individual=%u", symbol->mons, symbol->level, BD_FN(0x204a690, unsigned, void *, void *)(param, NULL));
@@ -563,10 +620,9 @@
 +            break;
 +        }
 +    }
-+    bd_grid grid = BD_FN(0x1d50aa0, bd_grid, void *, void *)(player, NULL);
-+    bd_suppress = (ready > 0 || now < bd_cooldown_until) && bd_is_grass(grid) && !swimming;
++    bd_suppress = (ready > 0 || now < bd_cooldown_until) && on_encounter_tile;
 +    if (bd_trace && now >= bd_next_trace) {
-+        LOG("[surface] field zone=%d grid=%d,%d world=%.2f,%.2f,%.2f ready=%d grass=%d position=%s", zone, grid.x, grid.y, position.x, position.y, position.z, ready, bd_is_grass(grid), bd_position_failure ? bd_position_failure : "not attempted");
++        LOG("[surface] field zone=%d grid=%d,%d world=%.2f,%.2f,%.2f ready=%d habitat=%s position=%s", zone, grid.x, grid.y, position.x, position.y, position.z, ready, habitat == BD_SURF ? "surf" : "land", bd_position_failure ? bd_position_failure : "not attempted");
 +        bd_next_trace = now + 15000000000ull;
 +        for (int i=0;i<BD_SURFACE_MAX;i++) if (bd_symbols[i].loaded) {
 +            bd_symbol *s=&bd_symbols[i];

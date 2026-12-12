@@ -13,9 +13,9 @@ on:
         type: string
         default: ''
       route_fixture:
-        description: Select a private Route 210 test save
+        description: Select a private test save
         type: choice
-        options: [default, south, north]
+        options: [default, south, north, cave, surf]
         default: default
       surface_count:
         description: Use adaptive density or a fixed cap for a controlled comparison
@@ -32,7 +32,7 @@ env:
   BD_ASSET_REPOSITORY: wanghao940607-oss/nxnative-pokemon-bd-ios-build
 
 concurrency:
-  group: bd-surface-performance-${{ inputs.variant }}-${{ inputs.route_fixture }}-${{ inputs.surface_count }}
+  group: bd-surface-terrain-${{ inputs.variant }}-${{ inputs.route_fixture }}-${{ inputs.surface_count }}
   cancel-in-progress: false
 
 jobs:
@@ -95,7 +95,8 @@ jobs:
           from pathlib import Path
           p = Path('game-runtime/runtime.json')
           data = json.loads(p.read_text())
-          data['env'].update(DM_SURFACE_COUNT=os.environ['VALIDATION_COUNT'], DM_FPS_TARGET='30', DM_OPMODE='0', DM_SCREEN_RESOLUTION='960x540', DM_SHADOW_QUALITY='balanced', DM_NVN_SHOT_OUT='960x540', DM_PRESENT_HZ='60', DM_PRESENT_LINK='0', DM_PIPELINE_TRACE='1', DM_SURFACE_TRACE='1', DM_PIPELINE_CACHE_DIR=str(Path('game-runtime/run/pipeline-cache').resolve()), DM_WATCH_STALL='300', DM_WATCH_SAMPLE=str(Path('visual-evidence/stall-sample.txt').resolve()))
+          count = os.environ['VALIDATION_COUNT']
+          data['env'].update(DM_SURFACE_ADAPTIVE='1' if count == 'auto' else '0', DM_SURFACE_COUNT='6' if count == 'auto' else count, DM_FPS_TARGET='30', DM_OPMODE='0', DM_SCREEN_RESOLUTION='960x540', DM_SHADOW_QUALITY='balanced', DM_NVN_SHOT_OUT='960x540', DM_PRESENT_HZ='60', DM_PRESENT_LINK='0', DM_PIPELINE_TRACE='1', DM_SURFACE_TRACE='1', DM_PIPELINE_CACHE_DIR=str(Path('game-runtime/run/pipeline-cache').resolve()), DM_WATCH_STALL='300', DM_WATCH_SAMPLE=str(Path('visual-evidence/stall-sample.txt').resolve()))
           if os.environ['VALIDATION_VARIANT'] in ('surface', 'original'):
               data['env']['DM_PIPELINE_CACHE'] = 'off'
           data['freeze_sources'] = json.loads(Path('game-runtime/freeze-sources.json').read_text())
@@ -131,6 +132,11 @@ jobs:
             south|north)
               test "$(gh api "repos/$BD_ASSET_REPOSITORY" --jq .private)" = true
               gh release download bd-route210-test-saves-v1 --repo "$BD_ASSET_REPOSITORY" --pattern "route210-$ROUTE_FIXTURE.zip" --output private-route-save.zip
+              python3 build-config/tools/restore_continuation_save.py game-runtime private-route-save.zip
+              ;;
+            cave|surf)
+              test "$(gh api "repos/$BD_ASSET_REPOSITORY" --jq .private)" = true
+              gh release download bd-terrain-test-saves-v1 --repo "$BD_ASSET_REPOSITORY" --pattern "terrain-$ROUTE_FIXTURE.zip" --output private-route-save.zip
               python3 build-config/tools/restore_continuation_save.py game-runtime private-route-save.zip
               ;;
             *) exit 1 ;;
