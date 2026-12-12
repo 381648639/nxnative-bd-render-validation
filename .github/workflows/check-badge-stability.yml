@@ -8,6 +8,10 @@ on:
         type: choice
         options: [surface, original]
         default: surface
+      save_run:
+        description: Optional private live-save release from an earlier gameplay run
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -87,6 +91,8 @@ jobs:
           p.write_text(json.dumps(data, indent=2) + '\n')
           PY
       - name: Restore the new unmodified user save
+        env:
+          VALIDATION_SAVE_RUN: ${{ inputs.save_run }}
         shell: bash
         run: |
           set -euo pipefail
@@ -102,6 +108,11 @@ jobs:
               for name in ('SaveData.bin', 'Backup.bin'):
                   (Path('game-runtime/run/save') / name).write_bytes(z.read(name))
           PY
+          if [ -n "$VALIDATION_SAVE_RUN" ]; then
+            [[ "$VALIDATION_SAVE_RUN" =~ ^[0-9]+$ ]]
+            gh release download "bd-visual-$VALIDATION_SAVE_RUN" --repo "$BD_ASSET_REPOSITORY" --pattern live-save.zip --output private-continuation-save.zip
+            python3 build-config/tools/restore_continuation_save.py game-runtime private-continuation-save.zip
+          fi
       - name: Observe actual gameplay and accept private input batches
         run: python3 build-config/tools/visual_session.py game-runtime visual-evidence --minutes 55
       - name: Preserve evidence only in private storage
