@@ -112,7 +112,7 @@
 +        void *cache = request ? BD_FN(0x22dcde0, void *, void *, void *)(request, NULL) : NULL;
 +        // Release only our request's reference. Unload(false) preserves objects
 +        // referenced by the instantiated model; shared scene assets stay shared.
-+        if (cache) BD_FN(0x22d7010, int, void *, void *)(cache, NULL);
++        if (cache) BD_FN(0x22d7810, int, void *, int, void *)(cache, 0, NULL);
 +    }
 +    bd_drop(&symbol->operation);
 +}
@@ -202,7 +202,7 @@
 +    void *asset_name = bd_ptr(catalog, 0x28);
 +    if (!asset_name) { bd_clear_symbol(symbol); return 0; }
 +    void *path = BD_FN(0x26ef430, void *, void *, void *, void *)(bd_string("pokemons/field/"), asset_name, NULL);
-+    void *operation = BD_FN(0x177ef90, void *, void *, int, void *, void *, void *)(path, 1, NULL, NULL, NULL);
++    void *operation = BD_FN(0x22dedf0, void *, void *, int, void *, void *, void *)(path, 1, NULL, NULL, NULL);
 +    if (!operation) { bd_clear_symbol(symbol); return 0; }
 +    symbol->operation = bd_keep(operation);
 +    symbol->scale = bd_float(catalog, 0x3c); // SheetCatalog.FieldScale, not underground scale.
