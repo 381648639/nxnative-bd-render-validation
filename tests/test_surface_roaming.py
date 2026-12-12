@@ -7,6 +7,7 @@ import tempfile
 source = Path(sys.argv[1]).resolve()
 test = r'''
 #include "bd_roam.h"
+#include "bd_density.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,9 +58,48 @@ static bd_roam run(int fps) {
     assert(r.moves>100 && r.blocked>0);
     return r;
 }
+static void density(void) {
+    bd_density_sample sample={0};
+    int limit=BD_AUTO_START, ceiling=BD_AUTO_MAX;
+    limit=bd_density_step(&sample,20,2,limit,&ceiling);
+    assert(limit==2);
+    limit=bd_density_step(&sample,30,2,limit,&ceiling);
+    assert(limit==2);
+    for (int i=0;i<4;i++) limit=bd_density_step(&sample,30,2,limit,&ceiling);
+    assert(limit==3 && ceiling==6);
+    // Smaller grass patches cannot trigger a probe beyond capacity.
+    for (int i=0;i<5;i++) limit=bd_density_step(&sample,30,2,limit,&ceiling);
+    assert(limit==3);
+    for (int i=0;i<2;i++) limit=bd_density_step(&sample,20,3,limit,&ceiling);
+    assert(limit==2 && ceiling==2);
+    for (int i=0;i<10;i++) limit=bd_density_step(&sample,30,2,limit,&ceiling);
+    assert(limit==2);
+    for (int i=0;i<8;i++) limit=bd_density_step(&sample,20,limit,limit,&ceiling);
+    assert(limit==1 && ceiling==1);
+
+    sample=(bd_density_sample){0};
+    uint64_t ns=1, frame=100;
+    assert(!bd_density_fps(&sample,ns,frame,2));
+    for(int i=0;i<4;i++) {
+        ns+=500000000ull;
+        frame+=10;
+        assert(bd_density_fps(&sample,ns,frame,2)==(i<3?0:20));
+    }
+    // A population change, loading, and time away invalidate partial windows.
+    sample.slow_windows=1;
+    assert(!bd_density_fps(&sample,ns+500000000ull,frame+10,1));
+    assert(!sample.slow_windows && sample.count==1);
+    assert(!bd_density_fps(&sample,ns+1000000000ull,frame+20,0));
+    assert(!sample.count);
+    assert(!bd_density_fps(&sample,ns+2000000000ull,frame+50,2));
+    sample.fast_windows=4;
+    assert(!bd_density_fps(&sample,ns+5000000000ull,frame+100,2));
+    assert(!sample.fast_windows);
+}
 int main(void) {
     bd_roam r=run(30); run(60); run(2);
     narrow_grass();
+    density();
     // A menu/background gap cannot teleport or age the FSM.
     bd_roam before=r;
     bd_roam_tick(&r,60,bounded,0); assert(!memcmp(&r,&before,sizeof r));
@@ -77,7 +117,7 @@ int main(void) {
     for(int i=0;i<60;i++)bd_roam_tick(&b,1.0f/60,bounded,0);
     assert(fabsf(a.position.z-.8f)<.001f);
     assert(fabsf(a.position.z-b.position.z)<.001f);
-    puts("PASS: 2/30/60 fps, six-symbol narrow grass, leash, obstacle recheck, pause and timestep bounds");
+    puts("PASS: 2/30/60 fps, six-symbol narrow grass, obstacle and pause bounds, adaptive density");
 }
 '''
 with tempfile.TemporaryDirectory() as folder:

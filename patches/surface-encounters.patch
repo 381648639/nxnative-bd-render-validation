@@ -12,11 +12,12 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,585 @@
 +// Optional Route 205 and 210 surface encounters for the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
 +#include "hle.h"
++#include "bd_density.h"
 +#include "bd_roam.h"
 +#include <math.h>
 +#include <stddef.h>
@@ -40,7 +41,9 @@
 +} bd_symbol;
 +static uint8_t *bd_base;
 +static bd_symbol bd_symbols[BD_SURFACE_MAX];
-+static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask, bd_limit = 6;
++static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask;
++static int bd_limit = BD_AUTO_START, bd_ceiling = BD_AUTO_MAX, bd_auto = 1;
++static bd_density_sample bd_density;
 +static float bd_visual_scale = 1.5f;
 +static uint64_t bd_next_spawn, bd_next_trace, bd_last_tick, bd_cooldown_until;
 +static uint32_t bd_entity_type;
@@ -95,12 +98,18 @@
 +        const char *option = getenv("DM_SURFACE_ENCOUNTERS");
 +        bd_enabled = option && !strcmp(option, "route205");
 +        const char *count = getenv("DM_SURFACE_COUNT");
-+        if (count && (!strcmp(count, "2") || !strcmp(count, "4") || !strcmp(count, "6") || !strcmp(count, "8") || !strcmp(count, "12"))) bd_limit = atoi(count);
++        static const char *fixed_counts[] = {"1", "2", "3", "4", "6", "8", "12"};
++        for (size_t i = 0; count && i < sizeof fixed_counts / sizeof *fixed_counts; i++) {
++            if (strcmp(count, fixed_counts[i])) continue;
++            bd_limit = atoi(count);
++            bd_auto = 0;
++            break;
++        }
 +        const char *size = getenv("DM_SURFACE_SCALE");
 +        if (size && !strcmp(size, "1")) bd_visual_scale = 1.0f;
 +        else if (size && !strcmp(size, "2")) bd_visual_scale = 2.0f;
 +        bd_trace = getenv("DM_SURFACE_TRACE") != NULL;
-+        if (bd_enabled) LOG("[surface] Routes 205 and 210 enabled, count=%d, visual scale=%.2f", bd_limit, bd_visual_scale);
++        if (bd_enabled) LOG("[surface] Routes 205 and 210 enabled, count=%d, adaptive=%d, visual scale=%.2f", bd_limit, bd_auto, bd_visual_scale);
 +    }
 +    if (!bd_enabled) return 0;
 +    if (bd_base) return 1;
@@ -150,6 +159,7 @@
 +    bd_next_spawn = guest_ns() + (bd_battle ? 8000000000ull : 2500000000ull);
 +    if (bd_battle) bd_cooldown_until=bd_next_spawn;
 +    bd_last_tick = 0;
++    bd_density = (bd_density_sample){0};
 +    LOG("[surface] cleared symbols: %s", why);
 +}
 +
@@ -358,6 +368,7 @@
 +    symbol->transform = bd_keep(transform);
 +    symbol->entity=bd_keep(entity);
 +    BD_FN(0x1d67740,void,void *,bd_vec3,void *)(entity,symbol->position,NULL);
++    BD_FN(0x1d67790,void,void *,float,void *)(entity,0.0f,NULL);
 +    bd_vec3 scale = {symbol->scale, symbol->scale, symbol->scale};
 +    BD_FN(0x299e060, void, void *, bd_vec3 *, void *)(transform, &scale, NULL);
 +    symbol->loaded = 1; symbol->ready = guest_ns();
@@ -377,15 +388,17 @@
 +}
 +
 +static void bd_animate(bd_symbol *symbol,int walking) {
-+    void *animation=bd_get(symbol->animation);
 +    int index=walking?symbol->walk_index:symbol->idle_index;
-+    if (animation && index>=0 && symbol->playing!=index) {
++    if (index < 0 || symbol->playing == index) return;
++    void *animation=bd_get(symbol->animation);
++    if (animation) {
 +        BD_FN(0x211e9b0,void,void *,int,float,float,void *)(animation,index,0.2f,0.0f,NULL);
 +        symbol->playing=index;
 +    }
 +}
 +static void bd_pause(void) {
 +    bd_last_tick=0;
++    bd_density=(bd_density_sample){0};
 +    for (int i=0;i<BD_SURFACE_MAX;i++) if (bd_symbols[i].loaded) bd_animate(&bd_symbols[i],0);
 +}
 +static int bd_repel_level(void) {
@@ -406,10 +419,65 @@
 +    bd_calling_original--;
 +    return result;
 +}
++
++static void bd_update_pose(bd_symbol *symbol, float dt) {
++    bd_vec3 previous = symbol->position;
++    float yaw = symbol->roam.yaw;
++    bd_roam_tick(&symbol->roam, dt, bd_path, symbol);
++    bd_vec3 next = symbol->roam.position;
++    int moved = next.x != previous.x || next.y != previous.y || next.z != previous.z;
++    int turned = yaw != symbol->roam.yaw;
++    if (moved || turned) {
++        void *entity = bd_get(symbol->entity);
++        if (moved) {
++            BD_FN(0x1d67740, void, void *, bd_vec3, void *)(entity, next, NULL);
++            symbol->position = next;
++        }
++        if (turned) BD_FN(0x1d67790, void, void *, float, void *)(entity, symbol->roam.yaw, NULL);
++    }
++    bd_animate(symbol, symbol->roam.walking);
++}
++
++static int bd_check_density(int count, int ready, uint64_t latest_ready, uint64_t guest_now) {
++    if (!bd_auto && !bd_trace) return 0;
++    int settled = ready > 0 && count == ready && guest_now - latest_ready >= 2500000000ull;
++    double fps = bd_density_fps(&bd_density, now_ns(), dm_guest_frame(), settled ? ready : 0);
++    if (fps <= 0) return 0;
++    int next_limit = bd_auto ? bd_density_step(&bd_density, fps, ready, bd_limit, &bd_ceiling) : bd_limit;
++    if (bd_trace) LOG("[surface] performance zone=%d ready=%d fps=%.2f limit=%d", bd_zone, ready, fps, bd_limit);
++    if (next_limit == bd_limit) return 0;
++
++    LOG("[surface] adjusted population %d -> %d (%.2f fps)", bd_limit, next_limit, fps);
++    bd_limit = next_limit;
++    bd_density = (bd_density_sample){0};
++    if (count <= bd_limit) return 0;
++    // Contact was checked first. Preserve the closest individual and leave
++    // its original battle party intact.
++    bd_symbol *farthest = NULL;
++    float distance = -1.0f;
++    for (int i = 0; i < BD_SURFACE_MAX; i++) {
++        bd_symbol *symbol = &bd_symbols[i];
++        if (!symbol->loaded) continue;
++        float d = bd_distance2(symbol->position, bd_player_position);
++        if (d <= distance) continue;
++        distance = d;
++        farthest = symbol;
++    }
++    if (!farthest) return 0;
++    bd_clear_symbol(farthest);
++    return 1;
++}
++
 +static int bd_tick(void *manager) {
 +    int zone = BD_FN(0x2ceea50, int, void *)(NULL);
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) if (!bd_symbols[i].mons) bd_poll_symbol(&bd_symbols[i]);
-+    if (zone != bd_zone) { bd_clear_all("zone change"); bd_zone = zone; bd_battle = 0; LOG("[surface] entered zone=%d", zone); }
++    if (zone != bd_zone) {
++        bd_clear_all("zone change");
++        bd_zone = zone;
++        bd_battle = 0;
++        if (bd_auto) { bd_limit = BD_AUTO_START; bd_ceiling = BD_AUTO_MAX; }
++        LOG("[surface] entered zone=%d", zone);
++    }
 +    if (zone != BD_ROUTE_205_SOUTH && zone != BD_ROUTE_205_NORTH &&
 +        zone != BD_ROUTE_210_SOUTH && zone != BD_ROUTE_210_NORTH) {
 +        return bd_original_check(manager);
@@ -442,7 +510,8 @@
 +        }
 +        LOG("[surface] collision layers ground=0x%x obstacle=0x%x",bd_ground_mask,bd_obstacle_mask);
 +    }
-+    int ready = 0;
++    int ready = 0, count = 0;
++    uint64_t latest_ready = 0;
 +    uint64_t now = guest_ns();
 +    float dt=BD_FN(0x299c220,float,void *)(NULL);
 +    // A slow renderer is still gameplay. Discard only a genuine long pause;
@@ -453,8 +522,7 @@
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) {
 +        bd_symbol *symbol = &bd_symbols[i];
 +        bd_poll_symbol(symbol);
-+        void *object = bd_get(symbol->object);
-+        if (symbol->loaded && !bd_alive(object)) bd_clear_symbol(symbol);
++        if (symbol->loaded && !bd_alive(bd_get(symbol->object))) bd_clear_symbol(symbol);
 +        if (symbol->mons && symbol->level<repel) {
 +            LOG("[surface] repel removed species=%d level=%d threshold=%d",symbol->mons,symbol->level,repel);
 +            bd_clear_symbol(symbol);
@@ -463,14 +531,11 @@
 +            LOG("[surface] despawn distant species=%d", symbol->mons);
 +            bd_clear_symbol(symbol);
 +        }
++        if (symbol->mons) count++;
 +        if (symbol->loaded) {
 +            ready++;
-+            bd_roam_tick(&symbol->roam,dt,bd_path,symbol);
-+            symbol->position=symbol->roam.position;
-+            void *entity=bd_get(symbol->entity);
-+            BD_FN(0x1d67740,void,void *,bd_vec3,void *)(entity,symbol->position,NULL);
-+            BD_FN(0x1d67790,void,void *,float,void *)(entity,symbol->roam.yaw,NULL);
-+            bd_animate(symbol,symbol->roam.walking);
++            if (symbol->ready > latest_ready) latest_ready = symbol->ready;
++            bd_update_pose(symbol, dt);
 +            // Native field-entity collision holds the player one cell away.
 +            // Contact includes that boundary; 0.8 units was unreachable.
 +            if (!swimming && fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) <= 1.1025f && now - symbol->ready > 1000000000ull) {
@@ -484,12 +549,16 @@
 +            }
 +        }
 +    }
++    if (bd_check_density(count, ready, latest_ready, now)) {
++        ready--;
++        count--;
++    }
 +    // A scene's menus and events keep their existing controller. Spawn work is
 +    // issued only in this field-control callback, after the script update.
-+    if (now >= bd_next_spawn) {
++    if (count < bd_limit && now >= bd_next_spawn) {
 +        // Limit candidate work even when the current grass patch is full.
 +        bd_next_spawn = now + 1000000000ull;
-+        for (int i = 0; i < bd_limit; i++) if (!bd_symbols[i].mons && !bd_symbols[i].operation) {
++        for (int i = 0; i < BD_SURFACE_MAX; i++) if (!bd_symbols[i].mons && !bd_symbols[i].operation) {
 +            bd_request_symbol(&bd_symbols[i], manager, player, position);
 +            break;
 +        }
@@ -599,5 +668,63 @@
 +        r->blocked++; bd_roam_idle(r,0.4f+bd_roam_random(r)); return;
 +    }
 +    r->position = next; r->moves++;
++}
++#endif
+--- /dev/null
++++ b/dm/host/bd_density.h
+@@ -0,0 +1,55 @@
++#ifndef BD_DENSITY_H
++#define BD_DENSITY_H
++#include <stdint.h>
++
++enum { BD_AUTO_START = 2, BD_AUTO_MIN = 1, BD_AUTO_MAX = 6 };
++typedef struct {
++    uint64_t start_ns, start_frame, last_ns;
++    int count, fast_windows, slow_windows;
++} bd_density_sample;
++
++// Count native presents over wall time. Keep a window across short stalls,
++// but discard it after a pause or while a model is loading.
++static double bd_density_fps(bd_density_sample *sample, uint64_t now,
++                             uint64_t frame, int settled_count) {
++    if (!settled_count || settled_count != sample->count || !sample->last_ns ||
++        now - sample->last_ns > 1500000000ull ||
++        frame < sample->start_frame) {
++        *sample = (bd_density_sample){0};
++        if (settled_count) {
++            sample->start_ns = sample->last_ns = now;
++            sample->start_frame = frame;
++            sample->count = settled_count;
++        }
++        return 0;
++    }
++    sample->last_ns = now;
++    uint64_t elapsed = now - sample->start_ns;
++    if (elapsed < 2000000000ull) return 0;
++    double fps = (double)(frame - sample->start_frame) * 1e9 / elapsed;
++    sample->start_ns = now;
++    sample->start_frame = frame;
++    return fps;
++}
++
++// A failed density probe becomes this route's ceiling until the map changes.
++// Sustained slow frames can still lower it again as the device heats up.
++static int bd_density_step(bd_density_sample *sample, double fps, int count,
++                           int limit, int *ceiling) {
++    if (fps <= 0) return limit;
++    sample->slow_windows = fps < 28.5 ? sample->slow_windows + 1 : 0;
++    sample->fast_windows = fps >= 29.5 && count == limit ? sample->fast_windows + 1 : 0;
++    if (sample->slow_windows >= 2) {
++        sample->slow_windows = 0;
++        if (count > BD_AUTO_MIN) {
++            *ceiling = count - 1;
++            return *ceiling;
++        }
++    }
++    if (sample->fast_windows >= 5) {
++        sample->fast_windows = 0;
++        if (limit < *ceiling) return limit + 1;
++    }
++    return limit;
 +}
 +#endif

@@ -17,6 +17,11 @@ on:
         type: choice
         options: [default, south, north]
         default: default
+      surface_count:
+        description: Use adaptive density or a fixed cap for a controlled comparison
+        type: choice
+        options: [auto, '1', '2', '3', '4', '6']
+        default: auto
 
 permissions:
   contents: read
@@ -27,7 +32,7 @@ env:
   BD_ASSET_REPOSITORY: wanghao940607-oss/nxnative-pokemon-bd-ios-build
 
 concurrency:
-  group: bd-surface-gameplay-${{ inputs.variant }}-${{ inputs.route_fixture }}
+  group: bd-surface-performance-${{ inputs.variant }}-${{ inputs.route_fixture }}-${{ inputs.surface_count }}
   cancel-in-progress: false
 
 jobs:
@@ -51,6 +56,7 @@ jobs:
       - name: Build the selected production code with operation tracing
         env:
           VALIDATION_VARIANT: ${{ inputs.variant }}
+          VALIDATION_COUNT: ${{ inputs.surface_count }}
         shell: bash
         run: |
           set -euo pipefail
@@ -63,7 +69,7 @@ jobs:
           python3 - <<'PY'
           import hashlib, json, os
           from pathlib import Path
-          files = ['dm/gfx/nvn/nvn_pipeline_cache.m', 'dm/gfx/nvn/nvn_mtl_legacy.inc', 'dm/host/hle_unity_screen.c', 'dm/host/hle_unity_quality.c', 'dm/ios/Sources/front_ios.m', 'dm/host/hle_bd_surface.c', 'dm/host/bd_roam.h']
+          files = ['dm/gfx/nvn/nvn_pipeline_cache.m', 'dm/gfx/nvn/nvn_mtl_legacy.inc', 'dm/host/hle_unity_screen.c', 'dm/host/hle_unity_quality.c', 'dm/ios/Sources/front_ios.m', 'dm/host/hle_bd_surface.c', 'dm/host/bd_roam.h', 'dm/host/bd_density.h']
           files += [p.as_posix() for p in Path('nxnative/dm/gfx/nvn').glob('nvn_compile_queue.*')]
           files = [p.removeprefix('nxnative/') for p in files]
           record = {'variant': os.environ['VALIDATION_VARIANT'], 'production_sha256': {p: hashlib.sha256((Path('nxnative') / p).read_bytes()).hexdigest() for p in files}}
@@ -89,7 +95,7 @@ jobs:
           from pathlib import Path
           p = Path('game-runtime/runtime.json')
           data = json.loads(p.read_text())
-          data['env'].update(DM_FPS_TARGET='30', DM_OPMODE='0', DM_SCREEN_RESOLUTION='960x540', DM_SHADOW_QUALITY='balanced', DM_NVN_SHOT_OUT='960x540', DM_PRESENT_HZ='60', DM_PRESENT_LINK='0', DM_PIPELINE_TRACE='1', DM_SURFACE_TRACE='1', DM_PIPELINE_CACHE_DIR=str(Path('game-runtime/run/pipeline-cache').resolve()), DM_WATCH_STALL='300', DM_WATCH_SAMPLE=str(Path('visual-evidence/stall-sample.txt').resolve()))
+          data['env'].update(DM_SURFACE_COUNT=os.environ['VALIDATION_COUNT'], DM_FPS_TARGET='30', DM_OPMODE='0', DM_SCREEN_RESOLUTION='960x540', DM_SHADOW_QUALITY='balanced', DM_NVN_SHOT_OUT='960x540', DM_PRESENT_HZ='60', DM_PRESENT_LINK='0', DM_PIPELINE_TRACE='1', DM_SURFACE_TRACE='1', DM_PIPELINE_CACHE_DIR=str(Path('game-runtime/run/pipeline-cache').resolve()), DM_WATCH_STALL='300', DM_WATCH_SAMPLE=str(Path('visual-evidence/stall-sample.txt').resolve()))
           if os.environ['VALIDATION_VARIANT'] in ('surface', 'original'):
               data['env']['DM_PIPELINE_CACHE'] = 'off'
           data['freeze_sources'] = json.loads(Path('game-runtime/freeze-sources.json').read_text())
