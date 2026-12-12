@@ -29,6 +29,7 @@ assert key_page&0xfff==0
 image_path=root/'main.patched.bin'
 image=bytearray(image_path.read_bytes())
 before=hashlib.sha256(image).hexdigest()
+original_size=len(image)
 gates=[]
 records=[]
 sites=[
@@ -63,11 +64,14 @@ for off,param,original,kind,why in sites:
     struct.pack_into('<I',image,off,branch)
     gates.append(f'{ret:#x}\tobs\t{36|(param<<8)}\t{off:#x}\n')
     records.append(dict(offset=hex(off),gate=hex(start),param=param,kind=kind,why=why,original=original))
+restored=bytearray(image[:original_size])
+for off,param,original,kind,why in sites:restored[off:off+4]=bytes.fromhex(original)
+assert hashlib.sha256(restored).hexdigest()==before, 'Unexpected changes outside the four audited sites'
 image_path.write_bytes(image)
 with (root/'main.gates.tsv').open('a') as f:f.writelines(gates)
 with fix.open('a') as f:f.write('# SURFACE_ENCOUNTERS\t1\n')
 with (root/'main.obs.tsv').open('a') as f:
     for off,param,original,kind,why in sites:f.write(f'{off:#x}\t{36|(param<<8)}\t{int.from_bytes(bytes.fromhex(original),"little"):08x}\t{why}\n')
-record=dict(build_id=header['BUILD_ID'],before_sha256=before,after_sha256=hashlib.sha256(image).hexdigest(),sites=records)
+record=dict(build_id=header['BUILD_ID'],before_sha256=before,after_sha256=hashlib.sha256(image).hexdigest(),original_size=original_size,sites=records)
 (root/'surface-guest-patch.json').write_text(json.dumps(record,indent=2)+'\n')
 print('Applied four offline surface-encounter gates:',image_path,'bytes',len(image))

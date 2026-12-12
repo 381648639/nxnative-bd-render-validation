@@ -1,4 +1,4 @@
-name: Validate Route 205 surface encounters
+name: Validate Route 205/207 surface encounters
 
 on:
   workflow_dispatch:
@@ -79,7 +79,7 @@ jobs:
           from pathlib import Path
           p = Path('game-runtime/runtime.json')
           data = json.loads(p.read_text())
-          data['env'].update(DM_FPS_TARGET='30', DM_OPMODE='0', DM_SCREEN_RESOLUTION='960x540', DM_SHADOW_QUALITY='balanced', DM_NVN_SHOT_OUT='1920x1080', DM_PRESENT_HZ='60', DM_PRESENT_LINK='0', DM_PIPELINE_TRACE='1', DM_PIPELINE_CACHE_DIR=str(Path('game-runtime/run/pipeline-cache').resolve()), DM_WATCH_STALL='300', DM_WATCH_SAMPLE=str(Path('visual-evidence/stall-sample.txt').resolve()))
+          data['env'].update(DM_FPS_TARGET='30', DM_OPMODE='0', DM_SCREEN_RESOLUTION='960x540', DM_SHADOW_QUALITY='balanced', DM_NVN_SHOT_OUT='960x540', DM_PRESENT_HZ='60', DM_PRESENT_LINK='0', DM_PIPELINE_TRACE='1', DM_SURFACE_TRACE='1', DM_PIPELINE_CACHE_DIR=str(Path('game-runtime/run/pipeline-cache').resolve()), DM_WATCH_STALL='300', DM_WATCH_SAMPLE=str(Path('visual-evidence/stall-sample.txt').resolve()))
           if os.environ['VALIDATION_VARIANT'] in ('surface', 'original'):
               data['env']['DM_PIPELINE_CACHE'] = 'off'
           data['freeze_sources'] = json.loads(Path('game-runtime/freeze-sources.json').read_text())

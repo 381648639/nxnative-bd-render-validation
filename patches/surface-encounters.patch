@@ -12,8 +12,8 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,294 @@
-+// Optional Route 205 surface encounters for the verified Brilliant Diamond build.
+@@ -0,0 +1,307 @@
++// Optional Route 205/207 surface encounters for the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. This prototype
 +// supports ordinary grass and uses the game's own weighted slots and day table.
 +#include "hle.h"
@@ -36,7 +36,9 @@
 +static uint8_t *bd_base;
 +static bd_symbol bd_symbols[BD_SURFACE_MAX];
 +static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask;
-+static uint64_t bd_next_spawn;
++static uint64_t bd_next_spawn, bd_next_trace;
++static const char *bd_position_failure;
++static int bd_trace;
 +static __thread int bd_calling_original;
 +
 +#define BD_FN(off, ret, ...) ((ret (*)(__VA_ARGS__))(void *)(bd_base + (off)))
@@ -79,7 +81,8 @@
 +    if (bd_enabled < 0) {
 +        const char *option = getenv("DM_SURFACE_ENCOUNTERS");
 +        bd_enabled = option && !strcmp(option, "route205");
-+        if (bd_enabled) LOG("[surface] Route 205 prototype requested; at most %d symbols", BD_SURFACE_MAX);
++        bd_trace = getenv("DM_SURFACE_TRACE") != NULL;
++        if (bd_enabled) LOG("[surface] Route 205/207 prototype requested; at most %d symbols", BD_SURFACE_MAX);
 +    }
 +    if (!bd_enabled) return 0;
 +    if (bd_base) return 1;
@@ -129,6 +132,7 @@
 +}
 +
 +static int bd_pick_position(void *player, bd_vec3 player_pos, bd_vec3 *out) {
++    bd_position_failure = "no grass candidate";
 +    bd_grid grid = BD_FN(0x1d50aa0, bd_grid, void *, void *)(player, NULL);
 +    static const signed char offsets[][2] = {
 +        {0,-2}, {-2,0}, {2,0}, {0,2}, {-2,-2}, {2,-2}, {-2,2}, {2,2},
@@ -137,6 +141,7 @@
 +    for (unsigned k = 0; k < sizeof offsets / sizeof *offsets; k++) {
 +        bd_grid candidate = {grid.x + offsets[k][0], grid.y + offsets[k][1]};
 +        if (!bd_is_grass(candidate)) continue;
++        bd_position_failure = "grass candidates failed distance or ground raycast";
 +        // GridToPosition returns Vector2's x/y in s0/s1; world z is its y.
 +        typedef struct { float x, y; } vec2;
 +        vec2 horizontal = BD_FN(0x1d54a80, vec2, bd_grid, void *)(candidate, NULL);
@@ -158,12 +163,14 @@
 +
 +static int bd_request_symbol(bd_symbol *symbol, void *player, bd_vec3 player_pos) {
 +    if (!bd_pick_position(player, player_pos, &symbol->position)) return 0;
++    if (bd_trace) LOG("[surface] position accepted zone=%d at=%.2f,%.2f,%.2f", bd_zone, symbol->position.x, symbol->position.y, symbol->position.z);
 +    void *table = BD_FN(0x2cd1150, void *, int, void *)(bd_zone, NULL);
 +    void *ground = table ? bd_ptr(table, 0x18) : NULL;
 +    if (!ground || bd_int(ground, 0x18) != 12) return 0;
 +    void *slots = BD_FN(0x2757e60, void *, void *, void *)(ground, NULL);
 +    BD_FN(0x19b61a0, void, void **, void *, void *)(&slots, table, NULL);
 +    int index = BD_FN(0x19b79f0, int, void *)(NULL);
++    if (bd_trace) LOG("[surface] original slot sampler returned %d", index);
 +    if (index < 0 || index >= 12) return 0;
 +    bd_slot data;
 +    memcpy(&data, (uint8_t *)slots + 0x20 + index * sizeof data, sizeof data);
@@ -227,7 +234,9 @@
 +    BD_FN(0x299e060, void, void *, bd_vec3 *, void *)(transform, &scale, NULL);
 +    symbol->loaded = 1; symbol->ready = guest_ns();
 +    bd_release_operation(symbol);
-+    LOG("[surface] visible species=%d level=%d scale=%.3f", symbol->mons, symbol->level, symbol->scale);
++    void *party = bd_get(symbol->party);
++    void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
++    LOG("[surface] visible species=%d level=%d scale=%.3f individual=%u", symbol->mons, symbol->level, symbol->scale, BD_FN(0x204a690, unsigned, void *, void *)(param, NULL));
 +}
 +
 +static int bd_original_check(void *manager) {
@@ -239,8 +248,8 @@
 +static int bd_tick(void *manager) {
 +    int zone = BD_FN(0x2ceea50, int, void *)(NULL);
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) if (!bd_symbols[i].mons) bd_poll_symbol(&bd_symbols[i]);
-+    if (zone != bd_zone) { bd_clear_all("zone change"); bd_zone = zone; bd_battle = 0; }
-+    if (zone != 359 && zone != 361) return bd_original_check(manager);
++    if (zone != bd_zone) { bd_clear_all("zone change"); bd_zone = zone; bd_battle = 0; LOG("[surface] entered zone=%d", zone); }
++    if (zone != 359 && zone != 361 && zone != 364) return bd_original_check(manager);
 +    if (bd_battle) { bd_clear_all("returned from battle"); bd_battle = 0; }
 +    if (((uint8_t *)manager)[0x120] || ((uint8_t *)manager)[0x121]) return bd_original_check(manager);
 +    void *player = BD_FN(0x1f0a9e0, void *, void *)(NULL);
@@ -285,6 +294,10 @@
 +    }
 +    bd_grid grid = BD_FN(0x1d50aa0, bd_grid, void *, void *)(player, NULL);
 +    bd_suppress = ready > 0 && bd_is_grass(grid) && !BD_FN(0x1dac820, int, void *, void *)(player, NULL);
++    if (bd_trace && now >= bd_next_trace) {
++        LOG("[surface] field zone=%d grid=%d,%d world=%.2f,%.2f,%.2f ready=%d grass=%d position=%s", zone, grid.x, grid.y, position.x, position.y, position.z, ready, bd_is_grass(grid), bd_position_failure ? bd_position_failure : "not attempted");
++        bd_next_trace = now + 15000000000ull;
++    }
 +    return bd_original_check(manager);
 +}
 +
