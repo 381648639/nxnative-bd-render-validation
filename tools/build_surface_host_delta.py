@@ -33,14 +33,14 @@ production_files = tuple(proof['production_sha256'])
 production_hashes = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in production_files}
 assert proof['verdict'] == 'pass' and production_hashes == proof['production_sha256']
 assert {'dm/host/hle_bd_surface.c', 'dm/host/bd_roam.h', 'dm/host/dm.h'} <= set(production_hashes)
-assert proof['scope'] == 'Route 215 and spawn cries'
+assert proof['scope'] == 'Grass patch cries and battle model reuse'
 assert proof['ios_runtime_verified'] is False and proof['game_error_count'] == 0
-assert set(proof['sections']) == {'low', 'high'}
-for section in ('low', 'high'):
+assert set(proof['sections']) == {'escape', 'capture'}
+for section, zone in [('escape', 375), ('capture', 373)]:
     record = proof['sections'][section]
-    assert record['zone'] == 394 and record['visible_verified'] and record['roaming_verified']
+    assert record['zone'] == zone and record['visible_verified'] and record['roaming_verified']
     assert record['run_id'] and record['capture_sha256']
-assert proof['spawn_cries_on_verified'] and proof['spawn_cries_off_verified']
+assert proof['species_cry_verified'] and proof['model_reuse_verified'] and proof['capture_rearm_verified']
 assert proof['surface_patch_sha256'] == hashlib.sha256((config / 'patches/surface-encounters.patch').read_bytes()).hexdigest()
 
 with zipfile.ZipFile(archive) as z:
@@ -173,8 +173,8 @@ base_info = plistlib.loads((base_app / 'Info.plist').read_bytes())
 info = plistlib.loads((app / 'Info.plist').read_bytes())
 for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
     info[key] = base_info[key]
-info['CFBundleVersion'] = '1.3.14'
-info['DMBuildRevision'] = 'r14-wild-cries'
+info['CFBundleVersion'] = '1.3.15'
+info['DMBuildRevision'] = 'r15-encounter-lifecycle'
 assert info['CFBundleIdentifier'] == base_info['CFBundleIdentifier']
 assert info['MinimumOSVersion'] == '16.1' and info['CFBundleShortVersionString'] == '1.3.0'
 (app / 'Info.plist').write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
@@ -198,6 +198,7 @@ assert b'[surface] contact species=' in binary
 assert b'DM_SURFACE_ENCOUNTERS' in binary
 assert b'[surface] adjusted population' in binary
 assert b'DM_SURFACE_CRY' in binary and '明雷叫声'.encode() in binary
+assert b'[surface] battle return result=' in binary
 assert b'legacy compiler safety policy' in binary
 assert b'Pipeline begin thread=' not in binary and b'badge probe:' not in binary
 assert b'[quality-probe]' not in binary and b'[resolution-probe]' not in binary and b'[motion-capture]' not in binary
@@ -212,7 +213,7 @@ with zipfile.ZipFile(delta, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel
         data = p.read_bytes()
         replacements['Payload/DmIOS.app/' + relative] = {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
         z.writestr('Payload/DmIOS.app/' + relative, data)
-record = {'revision': 'r14-wild-cries', 'run': os.environ['GITHUB_RUN_ID'], 'config_commit': os.environ['GITHUB_SHA'],
+record = {'revision': 'r15-encounter-lifecycle', 'run': os.environ['GITHUB_RUN_ID'], 'config_commit': os.environ['GITHUB_SHA'],
           'host_inputs_base_ipa_sha256': manifest['base_ipa_sha256'], 'assembly_base_ipa_sha256': '75d152a5f18c78b170811ef098be36a6a2b0d25a6b0a152efc578a623e200308', 'shader_chain': chain,
           'delta_sha256': hashlib.sha256(delta.read_bytes()).hexdigest(), 'delta_size': delta.stat().st_size,
           'production_sha256': production_hashes, 'module_sha256': module_hashes,
