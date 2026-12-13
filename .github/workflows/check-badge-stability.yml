@@ -15,7 +15,7 @@ on:
       route_fixture:
         description: Select a private test save
         type: choice
-        options: [default, south, north, cave, surf]
+        options: [default, south, north, cave, surf, route215-low, route215-high]
         default: default
       surface_count:
         description: Use adaptive density or a fixed cap for a controlled comparison
@@ -137,6 +137,11 @@ jobs:
             cave|surf)
               test "$(gh api "repos/$BD_ASSET_REPOSITORY" --jq .private)" = true
               gh release download bd-terrain-test-saves-v1 --repo "$BD_ASSET_REPOSITORY" --pattern "terrain-$ROUTE_FIXTURE.zip" --output private-route-save.zip
+              python3 build-config/tools/restore_continuation_save.py game-runtime private-route-save.zip
+              ;;
+            route215-low|route215-high)
+              test "$(gh api "repos/$BD_ASSET_REPOSITORY" --jq .private)" = true
+              gh release download bd-route215-test-saves-v1 --repo "$BD_ASSET_REPOSITORY" --pattern "$ROUTE_FIXTURE.zip" --output private-route-save.zip
               python3 build-config/tools/restore_continuation_save.py game-runtime private-route-save.zip
               ;;
             *) exit 1 ;;
