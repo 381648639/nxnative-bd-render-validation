@@ -20,8 +20,12 @@ on:
       surface_count:
         description: Use adaptive density or a fixed cap for a controlled comparison
         type: choice
-        options: [auto, '1', '2', '3', '4', '6']
+        options: [auto, '1', '2', '3', '4', '6', '8', '12']
         default: auto
+      spawn_cries:
+        description: Play an occasional native cry when a model appears
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -32,7 +36,7 @@ env:
   BD_ASSET_REPOSITORY: wanghao940607-oss/nxnative-pokemon-bd-ios-build
 
 concurrency:
-  group: bd-surface-terrain-${{ inputs.variant }}-${{ inputs.route_fixture }}-${{ inputs.surface_count }}
+  group: bd-surface-terrain-${{ inputs.variant }}-${{ inputs.route_fixture }}-${{ inputs.surface_count }}-${{ inputs.spawn_cries }}
   cancel-in-progress: false
 
 jobs:
@@ -57,6 +61,7 @@ jobs:
         env:
           VALIDATION_VARIANT: ${{ inputs.variant }}
           VALIDATION_COUNT: ${{ inputs.surface_count }}
+          VALIDATION_CRIES: ${{ inputs.spawn_cries }}
         shell: bash
         run: |
           set -euo pipefail
@@ -96,6 +101,7 @@ jobs:
           p = Path('game-runtime/runtime.json')
           data = json.loads(p.read_text())
           count = os.environ['VALIDATION_COUNT']
+          data['env']['DM_SURFACE_CRY'] = '1' if os.environ['VALIDATION_CRIES'] == 'true' else '0'
           data['env'].update(DM_SURFACE_ADAPTIVE='1' if count == 'auto' else '0', DM_SURFACE_COUNT='6' if count == 'auto' else count, DM_FPS_TARGET='30', DM_OPMODE='0', DM_SCREEN_RESOLUTION='960x540', DM_SHADOW_QUALITY='balanced', DM_NVN_SHOT_OUT='960x540', DM_PRESENT_HZ='60', DM_PRESENT_LINK='0', DM_PIPELINE_TRACE='1', DM_SURFACE_TRACE='1', DM_PIPELINE_CACHE_DIR=str(Path('game-runtime/run/pipeline-cache').resolve()), DM_WATCH_STALL='300', DM_WATCH_SAMPLE=str(Path('visual-evidence/stall-sample.txt').resolve()))
           if os.environ['VALIDATION_VARIANT'] in ('surface', 'original'):
               data['env']['DM_PIPELINE_CACHE'] = 'off'

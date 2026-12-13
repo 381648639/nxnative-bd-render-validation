@@ -12,7 +12,7 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,641 @@
+@@ -0,0 +1,665 @@
 +// Visible encounters on ordinary land and surf terrain in the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
@@ -40,6 +40,8 @@
 +static int bd_limit = BD_AUTO_START, bd_ceiling = BD_AUTO_MAX, bd_configured_count = BD_AUTO_MAX, bd_auto = 1;
 +static int bd_habitat = -1, bd_habitat_mask;
 +static int bd_water_level = -1;
++static int bd_spawn_cry = 1;
++static uint64_t bd_next_cry;
 +static bd_density_sample bd_density;
 +static float bd_visual_scale = 1.0f;
 +static uint64_t bd_next_spawn, bd_next_trace, bd_last_tick, bd_cooldown_until;
@@ -118,10 +120,13 @@
 +        const char *size = getenv("DM_SURFACE_SCALE");
 +        if (size && !strcmp(size, "1.5")) bd_visual_scale = 1.5f;
 +        else if (size && !strcmp(size, "2")) bd_visual_scale = 2.0f;
++        const char *cry = getenv("DM_SURFACE_CRY");
++        bd_spawn_cry = !cry || strcmp(cry, "0");
 +        bd_trace = getenv("DM_SURFACE_TRACE") != NULL;
 +        bd_ceiling = bd_configured_count;
 +        bd_limit = bd_auto && bd_ceiling > BD_AUTO_START ? BD_AUTO_START : bd_ceiling;
 +        if (bd_enabled) LOG("[surface] Wild encounters enabled, count=%d, adaptive=%d, visual scale=%.2f", bd_limit, bd_auto, bd_visual_scale);
++        if (bd_enabled && bd_trace) LOG("[surface] spawn cries enabled=%d", bd_spawn_cry);
 +    }
 +    if (!bd_enabled) return 0;
 +    if (bd_base) return 1;
@@ -344,6 +349,23 @@
 +    return 1;
 +}
 +
++static void bd_play_spawn_cry(bd_symbol *symbol, void *param, void *transform, uint32_t individual) {
++    // The native individual ID gives each spawn one independent roll without
++    // advancing either the encounter sampler or the roaming random stream.
++    if (!bd_spawn_cry || (individual & 3u) || symbol->ready < bd_next_cry
++        || bd_distance2(symbol->position, bd_player_position) > 36.0f) return;
++    int form = BD_FN(0x2044250, int, void *, void *)(param, NULL);
++    bd_next_cry = symbol->ready + 12000000000ull;
++    // Utils.PlayVoiceEV uses the normal field cry and a positional emitter.
++    void *voice = BD_FN(0x186bb40, void *, int, int, int, void *, void *, void *)
++        (symbol->mons, form, 0, NULL, transform, NULL);
++    if (bd_trace) {
++        unsigned playing_id = voice ? BD_FN(0x2127150, unsigned, void *, void *)(voice, NULL) : 0;
++        LOG("[surface] spawn cry species=%d form=%d individual=%u playing=%u at_ms=%llu",
++            symbol->mons, form, individual, playing_id, (unsigned long long)(symbol->ready / 1000000ull));
++    }
++}
++
 +static void bd_poll_symbol(bd_symbol *symbol) {
 +    void *operation = bd_get(symbol->operation);
 +    if (!operation) return;
@@ -404,9 +426,11 @@
 +    bd_release_operation(symbol);
 +    void *party = bd_get(symbol->party);
 +    void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
-+    symbol->roam.rng=BD_FN(0x204a690,unsigned,void *,void *)(param,NULL)^0x7e59ab31u;
++    uint32_t individual = BD_FN(0x204a690, unsigned, void *, void *)(param, NULL);
++    symbol->roam.rng = individual ^ 0x7e59ab31u;
 +    bd_roam_idle(&symbol->roam,1.0f+bd_roam_random(&symbol->roam)*2.0f);
-+    LOG("[surface] visible species=%d level=%d scale=%.3f individual=%u", symbol->mons, symbol->level, symbol->scale, BD_FN(0x204a690, unsigned, void *, void *)(param, NULL));
++    LOG("[surface] visible species=%d level=%d scale=%.3f individual=%u", symbol->mons, symbol->level, symbol->scale, individual);
++    bd_play_spawn_cry(symbol, param, transform, individual);
 +}
 +
 +static void bd_animate(bd_symbol *symbol,int walking) {
