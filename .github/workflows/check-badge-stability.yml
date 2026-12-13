@@ -23,7 +23,7 @@ on:
         options: [auto, '1', '2', '3', '4', '6', '8', '12']
         default: auto
       spawn_cries:
-        description: Play an occasional native cry when a model appears
+        description: Play native cries for newly present species
         type: boolean
         default: true
 
@@ -36,7 +36,7 @@ env:
   BD_ASSET_REPOSITORY: wanghao940607-oss/nxnative-pokemon-bd-ios-build
 
 concurrency:
-  group: bd-surface-terrain-${{ inputs.variant }}-${{ inputs.route_fixture }}-${{ inputs.surface_count }}-${{ inputs.spawn_cries }}
+  group: bd-surface-lifecycle-${{ inputs.variant }}-${{ inputs.route_fixture }}-${{ inputs.surface_count }}-${{ inputs.spawn_cries }}
   cancel-in-progress: false
 
 jobs:
@@ -74,7 +74,7 @@ jobs:
           python3 - <<'PY'
           import hashlib, json, os
           from pathlib import Path
-          files = ['dm/gfx/nvn/nvn_pipeline_cache.m', 'dm/gfx/nvn/nvn_mtl_legacy.inc', 'dm/host/hle_unity_screen.c', 'dm/host/hle_unity_quality.c', 'dm/ios/Sources/front_ios.m', 'dm/host/hle_bd_surface.c', 'dm/host/bd_roam.h', 'dm/host/bd_density.h']
+          files = ['dm/gfx/nvn/nvn_pipeline_cache.m', 'dm/gfx/nvn/nvn_mtl_legacy.inc', 'dm/host/hle_unity_screen.c', 'dm/host/hle_unity_quality.c', 'dm/ios/Sources/front_ios.m', 'dm/host/hle_bd_surface.c', 'dm/host/bd_roam.h', 'dm/host/bd_density.h', 'dm/host/bd_cry.h']
           files += [p.as_posix() for p in Path('nxnative/dm/gfx/nvn').glob('nvn_compile_queue.*')]
           files = [p.removeprefix('nxnative/') for p in files]
           record = {'variant': os.environ['VALIDATION_VARIANT'], 'production_sha256': {p: hashlib.sha256((Path('nxnative') / p).read_bytes()).hexdigest() for p in files}}

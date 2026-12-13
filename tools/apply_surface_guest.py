@@ -2,7 +2,7 @@
 
 Two audited call sites enter a host callback instead of calling their original
 function; disabled mode calls the original through its unchanged entry point.
-The two lifecycle observations preserve and execute their original instruction.
+Lifecycle observations preserve and execute their original instruction.
 All code is emitted before packaging; no executable memory is written at runtime.
 """
 import argparse
@@ -46,6 +46,7 @@ sites=[
     (0x179d978,1,'ce550894','call','ordinary encounter sampler with surface ownership'),
     (0x179f330,2,'f85fbca9','observe','hide surface symbols before any battle'),
     (0x1798cc0,3,'fc6fbaa9','observe','clear symbols on scene or zone change'),
+    (0x2c3c0b0,4,'ffc301d1','observe','read native encounter outcome before returning to the field'),
 ]
 assert all(o<int(header['TEXT_END'],16) for o,_,_,_,_ in sites)
 def emit(word):image.extend(struct.pack('<I',word&0xffffffff))
@@ -75,7 +76,7 @@ for off,param,original,kind,why in sites:
     records.append(dict(offset=hex(off),gate=hex(start),param=param,kind=kind,why=why,original=original))
 restored=bytearray(image[:original_size])
 for off,param,original,kind,why in sites:restored[off:off+4]=bytes.fromhex(original)
-assert hashlib.sha256(restored).hexdigest()==before, 'Unexpected changes outside the four audited sites'
+assert hashlib.sha256(restored).hexdigest()==before, 'Unexpected changes outside the audited sites'
 image_path.write_bytes(image)
 with (root/'main.gates.tsv').open('a') as f:f.writelines(gates)
 with fix.open('a') as f:f.write('# SURFACE_ENCOUNTERS\t1\n')
@@ -83,4 +84,4 @@ with (root/'main.obs.tsv').open('a') as f:
     for off,param,original,kind,why in sites:f.write(f'{off:#x}\t{36|(param<<8)}\t{int.from_bytes(bytes.fromhex(original),"little"):08x}\t{why}\n')
 record=dict(build_id=header['BUILD_ID'],before_sha256=before,after_sha256=hashlib.sha256(image).hexdigest(),original_size=original_size,sites=records)
 (root/'surface-guest-patch.json').write_text(json.dumps(record,indent=2)+'\n')
-print('Applied four offline surface-encounter gates:',image_path,'bytes',len(image))
+print('Applied offline surface-encounter gates:',image_path,'bytes',len(image))

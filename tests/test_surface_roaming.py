@@ -8,6 +8,7 @@ source = Path(sys.argv[1]).resolve()
 test = r'''
 #include "bd_roam.h"
 #include "bd_density.h"
+#include "bd_cry.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -96,10 +97,33 @@ static void density(void) {
     assert(!bd_density_fps(&sample,ns+5000000000ull,frame+100,2));
     assert(!sample.fast_windows);
 }
+static int two_grass_patches(int x, int z, int level) {
+    return level == 4 && z >= 0 && z <= 2 &&
+           ((x >= 0 && x <= 4) || (x >= 6 && x <= 8));
+}
+static void cries(void) {
+    static bd_cry_map map;
+    int first = bd_cry_patch(&map,0,0,4,1);
+    assert(first > 0);
+    assert(!bd_cry_patch(&map,4,2,4,1)); // Wait for connectivity discovery.
+    bd_cry_expand(&map,two_grass_patches,100);
+    assert(bd_cry_patch(&map,4,2,4,1) == first);
+    int second = bd_cry_patch(&map,7,1,4,1);
+    assert(second > 0 && second != first);
+    assert(bd_cry_first(&map,first,77));
+    assert(!bd_cry_first(&map,first,77));
+    assert(bd_cry_first(&map,first,402));
+    assert(bd_cry_first(&map,second,77));
+    bd_cry_rearm(&map,first,77);
+    assert(bd_cry_first(&map,first,77));
+    assert(!bd_cry_first(&map,first,402));
+    assert(!bd_cry_first(&map,second,77));
+}
 int main(void) {
     bd_roam r=run(30); run(60); run(2);
     narrow_grass();
     density();
+    cries();
     // A menu/background gap cannot teleport or age the FSM.
     bd_roam before=r;
     bd_roam_tick(&r,60,bounded,0); assert(!memcmp(&r,&before,sizeof r));

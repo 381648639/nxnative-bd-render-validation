@@ -12,24 +12,29 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,665 @@
+@@ -0,0 +1,794 @@
 +// Visible encounters on ordinary land and surf terrain in the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
 +#include "hle.h"
++#include "bd_cry.h"
 +#include "bd_density.h"
 +#include "bd_roam.h"
 +#include <math.h>
 +#include <stddef.h>
++#include <limits.h>
 +enum { BD_SURFACE_OBS = 36, BD_SURFACE_MAX = 12 };
 +enum { BD_LAND = 0, BD_SURF = 1 };
++enum { BD_BATTLE_UNKNOWN = -1, BD_BATTLE_LOSE = 0, BD_BATTLE_WIN = 1, BD_BATTLE_CAPTURE = 5 };
 +typedef struct { int x, y; } bd_grid;
++typedef struct { float x, y; } bd_vec2;
 +typedef struct { bd_vec3 point, normal; unsigned face; float distance, uv[2]; int collider; } bd_hit;
 +typedef struct {
 +    uint32_t party, operation, object, transform, entity, animation;
 +    bd_vec3 position;
 +    bd_roam roam;
 +    int mons, level, loaded;
++    int persistent, contact_blocked, cry_pending, cry_patch;
 +    int idle_index, walk_index, playing;
 +    float scale;
 +    uint64_t requested, ready;
@@ -37,11 +42,12 @@
 +static uint8_t *bd_base;
 +static bd_symbol bd_symbols[BD_SURFACE_MAX];
 +static int bd_enabled = -1, bd_zone = -1, bd_suppress, bd_battle, bd_ground_mask;
++static int bd_battle_symbol = -1, bd_battle_result = BD_BATTLE_UNKNOWN, bd_returning;
 +static int bd_limit = BD_AUTO_START, bd_ceiling = BD_AUTO_MAX, bd_configured_count = BD_AUTO_MAX, bd_auto = 1;
 +static int bd_habitat = -1, bd_habitat_mask;
 +static int bd_water_level = -1;
 +static int bd_spawn_cry = 1;
-+static uint64_t bd_next_cry;
++static bd_cry_map bd_cries;
 +static bd_density_sample bd_density;
 +static float bd_visual_scale = 1.0f;
 +static uint64_t bd_next_spawn, bd_next_trace, bd_last_tick, bd_cooldown_until;
@@ -167,16 +173,22 @@
 +    bd_drop(&symbol->party);
 +    // Outstanding asynchronous requests are retained until completion. They are
 +    // drained in the next field tick, so no completion callback targets C state.
-+    symbol->loaded = 0;
-+    symbol->mons = 0;
++    uint32_t operation = symbol->operation;
++    *symbol = (bd_symbol){0};
++    symbol->operation = operation;
++}
++static void bd_reset_battle(void) {
++    bd_battle = bd_returning = 0;
++    bd_battle_symbol = -1;
++    bd_battle_result = BD_BATTLE_UNKNOWN;
 +}
 +static void bd_clear_all(const char *why) {
 +    bd_hide_all();
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) bd_clear_symbol(&bd_symbols[i]);
-+    bd_next_spawn = guest_ns() + (bd_battle ? 8000000000ull : 2500000000ull);
-+    if (bd_battle) bd_cooldown_until=bd_next_spawn;
++    bd_next_spawn = guest_ns() + 2500000000ull;
 +    bd_last_tick = 0;
 +    bd_density = (bd_density_sample){0};
++    bd_reset_battle();
 +    LOG("[surface] cleared symbols: %s", why);
 +}
 +
@@ -304,8 +316,7 @@
 +        if (!bd_encounter_tile(candidate, bd_habitat, NULL)) continue;
 +        bd_position_failure = "candidates failed distance or terrain checks";
 +        // GridToPosition returns Vector2's x/y in s0/s1; world z is its y.
-+        typedef struct { float x, y; } vec2;
-+        vec2 horizontal = BD_FN(0x1d54a80, vec2, bd_grid, void *)(candidate, NULL);
++        bd_vec2 horizontal = BD_FN(0x1d54a80, bd_vec2, bd_grid, void *)(candidate, NULL);
 +        bd_vec3 position = {horizontal.x, player_pos.y, horizontal.y};
 +        if (bd_distance2(position, player_pos) < 2.0f) continue;
 +        int duplicate = 0;
@@ -349,20 +360,47 @@
 +    return 1;
 +}
 +
-+static void bd_play_spawn_cry(bd_symbol *symbol, void *param, void *transform, uint32_t individual) {
-+    // The native individual ID gives each spawn one independent roll without
-+    // advancing either the encounter sampler or the roaming random stream.
-+    if (!bd_spawn_cry || (individual & 3u) || symbol->ready < bd_next_cry
-+        || bd_distance2(symbol->position, bd_player_position) > 36.0f) return;
++static int bd_grass_at(bd_grid grid) {
++    int code = 0, stop = 0;
++    BD_FN(0x2cd3b60, void, bd_grid, int *, int *, int, void *)(grid, &code, &stop, 0, NULL);
++    return !stop && (BD_FN(0x21266e0, int, int, void *)(code, NULL)
++                  || BD_FN(0x2126720, int, int, void *)(code, NULL));
++}
++static int bd_grass_on_level(int x, int z, int level) {
++    bd_grid grid = {x, z};
++    if (!bd_grass_at(grid)) return 0;
++    bd_vec2 center = BD_FN(0x1d54a80, bd_vec2, bd_grid, void *)(grid, NULL);
++    float height = level * 0.5f;
++    bd_vec3 position = {center.x, height, center.y};
++    return bd_ground(&position, height);
++}
++static int bd_symbol_patch(bd_symbol *symbol) {
++    bd_vec3 home = symbol->loaded ? symbol->roam.home : symbol->position;
++    bd_grid grid = BD_FN(0x1d54ae0, bd_grid, bd_vec3, void *)(home, NULL);
++    int level = (int)lroundf(home.y * 2.0f);
++    if (bd_habitat == BD_LAND && bd_grass_at(grid)) return bd_cry_patch(&bd_cries, grid.x, grid.y, level, 1);
++    // A cave floor or water level acts as one patch for the cry rules.
++    return bd_cry_patch(&bd_cries, INT_MAX, bd_habitat, level, 0);
++}
++static void bd_announce_spawn(bd_symbol *symbol) {
++    if (!symbol->cry_pending || !symbol->loaded) return;
++    if (!symbol->cry_patch) symbol->cry_patch = bd_symbol_patch(symbol);
++    if (!symbol->cry_patch) return;
++    void *transform = bd_get(symbol->transform);
++    if (!bd_alive(transform)) { symbol->cry_pending = 0; return; }
++    symbol->cry_pending = 0;
++    if (!bd_cry_first(&bd_cries, symbol->cry_patch, symbol->mons)) return;
++    void *party = bd_get(symbol->party);
++    void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
 +    int form = BD_FN(0x2044250, int, void *, void *)(param, NULL);
-+    bd_next_cry = symbol->ready + 12000000000ull;
 +    // Utils.PlayVoiceEV uses the normal field cry and a positional emitter.
 +    void *voice = BD_FN(0x186bb40, void *, int, int, int, void *, void *, void *)
 +        (symbol->mons, form, 0, NULL, transform, NULL);
 +    if (bd_trace) {
 +        unsigned playing_id = voice ? BD_FN(0x2127150, unsigned, void *, void *)(voice, NULL) : 0;
-+        LOG("[surface] spawn cry species=%d form=%d individual=%u playing=%u at_ms=%llu",
-+            symbol->mons, form, individual, playing_id, (unsigned long long)(symbol->ready / 1000000ull));
++        unsigned individual = BD_FN(0x204a690, unsigned, void *, void *)(param, NULL);
++        LOG("[surface] spawn cry species=%d form=%d patch=%d individual=%u playing=%u",
++            symbol->mons, form, symbol->cry_patch, individual, playing_id);
 +    }
 +}
 +
@@ -430,7 +468,8 @@
 +    symbol->roam.rng = individual ^ 0x7e59ab31u;
 +    bd_roam_idle(&symbol->roam,1.0f+bd_roam_random(&symbol->roam)*2.0f);
 +    LOG("[surface] visible species=%d level=%d scale=%.3f individual=%u", symbol->mons, symbol->level, symbol->scale, individual);
-+    bd_play_spawn_cry(symbol, param, transform, individual);
++    symbol->cry_pending = bd_spawn_cry;
++    bd_announce_spawn(symbol);
 +}
 +
 +static void bd_animate(bd_symbol *symbol,int walking) {
@@ -446,6 +485,77 @@
 +    bd_last_tick=0;
 +    bd_density=(bd_density_sample){0};
 +    for (int i=0;i<BD_SURFACE_MAX;i++) if (bd_symbols[i].loaded) bd_animate(&bd_symbols[i],0);
++}
++static void bd_suspend_for_battle(void) {
++    if (bd_battle) return;
++    bd_battle = 1;
++    bd_battle_result = BD_BATTLE_UNKNOWN;
++    bd_suppress = 0;
++    for (int i = 0; i < BD_SURFACE_MAX; i++) {
++        bd_symbol *symbol = &bd_symbols[i];
++        if (!symbol->loaded) continue;
++        void *object = bd_get(symbol->object);
++        if (!bd_alive(object)) continue;
++        BD_FN(0x26b19c0, void, void *, int, void *)(object, 0, NULL);
++        if (!symbol->persistent) {
++            // These clones are root objects owned by this controller.
++            BD_FN(0x268b3d0, void, void *, void *)(object, NULL);
++            symbol->persistent = 1;
++        }
++    }
++}
++static void bd_consume_battle_symbol(void) {
++    bd_symbol *target = &bd_symbols[bd_battle_symbol];
++    int species = target->mons;
++    int patch = target->cry_patch;
++    bd_clear_symbol(target);
++    if (!patch || !species) return;
++    for (int i = 0; i < BD_SURFACE_MAX; i++) {
++        bd_symbol *other = &bd_symbols[i];
++        if (other->mons != species) continue;
++        if (other->cry_patch == patch) return;
++        if (!other->cry_patch) {
++            other->cry_patch = bd_symbol_patch(other);
++            if (!other->cry_patch || other->cry_patch == patch) return;
++        }
++    }
++    bd_cry_rearm(&bd_cries, patch, species);
++    if (bd_trace) LOG("[surface] cry rearmed species=%d patch=%d", species, patch);
++}
++static void bd_resume_after_battle(uint64_t now) {
++    int consumed = bd_battle_symbol >= 0 &&
++                   (bd_battle_result == BD_BATTLE_WIN || bd_battle_result == BD_BATTLE_CAPTURE);
++    if (consumed) bd_consume_battle_symbol();
++    int reused = 0, missing = 0;
++    for (int i = 0; i < BD_SURFACE_MAX; i++) {
++        bd_symbol *symbol = &bd_symbols[i];
++        if (!symbol->loaded) continue;
++        void *object = bd_get(symbol->object);
++        if (!bd_alive(object)) {
++            bd_clear_symbol(symbol);
++            missing++;
++            continue;
++        }
++        BD_FN(0x26b19c0, void, void *, int, void *)(object, 1, NULL);
++        // OnEnable recreates native animation playables on the retained model.
++        symbol->playing = -1;
++        bd_animate(symbol, symbol->roam.walking);
++        symbol->ready = now;
++        if (i == bd_battle_symbol) symbol->contact_blocked = 1;
++        reused++;
++        if (bd_trace) {
++            void *party = bd_get(symbol->party);
++            void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
++            LOG("[surface] restored index=%d species=%d patch=%d individual=%u", i, symbol->mons,
++                symbol->cry_patch, BD_FN(0x204a690, unsigned, void *, void *)(param, NULL));
++        }
++    }
++    bd_last_tick = 0;
++    bd_density = (bd_density_sample){0};
++    bd_next_spawn = bd_cooldown_until = now + 2500000000ull;
++    LOG("[surface] battle return result=%d reused=%d consumed=%d missing=%d",
++        bd_battle_result, reused, consumed, missing);
++    bd_reset_battle();
 +}
 +static int bd_repel_level(void) {
 +    if (!BD_FN(0x1f08ac0,int,void *)(NULL)) return 0;
@@ -520,7 +630,7 @@
 +    if (zone != bd_zone) {
 +        bd_clear_all("zone change");
 +        bd_zone = zone;
-+        bd_battle = 0;
++        if (bd_spawn_cry) memset(&bd_cries, 0, sizeof bd_cries);
 +        bd_cooldown_until = 0;
 +        bd_habitat = -1;
 +        bd_habitat_mask = 0;
@@ -534,7 +644,7 @@
 +    // Each call below decides suppression only for the current player state.
 +    bd_suppress = 0;
 +    if (zone < 0) return bd_original_check(manager);
-+    if (bd_battle) { bd_clear_all("returned from battle; consumed population"); bd_battle = 0; }
++    if (bd_battle && !bd_returning) return bd_original_check(manager);
 +    if (((uint8_t *)manager)[0x120] || ((uint8_t *)manager)[0x121] || BD_FN(0x17c63a0,int,void *)(NULL)) {
 +        bd_pause();
 +        return bd_original_check(manager);
@@ -594,6 +704,8 @@
 +    int ready = 0, count = 0;
 +    uint64_t latest_ready = 0;
 +    uint64_t now = guest_ns();
++    if (bd_battle) bd_resume_after_battle(now);
++    if (bd_spawn_cry) bd_cry_expand(&bd_cries, bd_grass_on_level, 8);
 +    float dt=BD_FN(0x299c220,float,void *)(NULL);
 +    // A slow renderer is still gameplay. Discard only a genuine long pause;
 +    // bound each movement step instead of freezing AI below four frames/sec.
@@ -616,16 +728,20 @@
 +        if (symbol->loaded) {
 +            ready++;
 +            if (symbol->ready > latest_ready) latest_ready = symbol->ready;
++            bd_announce_spawn(symbol);
 +            bd_update_pose(symbol, dt);
 +            // Native field-entity collision holds the player one cell away.
 +            // Contact includes that boundary; 0.8 units was unreachable.
-+            if (fabsf(symbol->position.y - position.y) < 0.65f && bd_distance2(symbol->position, position) <= 1.1025f && now - symbol->ready > 1000000000ull) {
++            float distance = bd_distance2(symbol->position, position);
++            int same_level = fabsf(symbol->position.y - position.y) < 0.65f;
++            if (!same_level || distance > 1.44f) symbol->contact_blocked = 0;
++            if (!symbol->contact_blocked && same_level && distance <= 1.1025f && now - symbol->ready > 1000000000ull) {
 +                void *party = bd_get(symbol->party);
 +                void *param = BD_FN(0x20556f0, void *, void *, unsigned, void *)(party, 0, NULL);
 +                LOG("[surface] contact species=%d level=%d individual=%u", symbol->mons, symbol->level, BD_FN(0x204a690, unsigned, void *, void *)(param, NULL));
-+                bd_hide_all();
-+                bd_battle = 1;
++                bd_battle_symbol = i;
 +                BD_FN(0x179f940, void, void *, void *, int, int, int, int, void *)(manager, party, 0, 1, 0, 0, NULL);
++                if (!bd_battle) bd_battle_symbol = -1;
 +                return 1;
 +            }
 +        }
@@ -671,8 +787,21 @@
 +        // Roaming legendaries and other special plans must reach the native
 +        // setup path even when ordinary grass is owned by visible symbols.
 +        registers[0]=(uint64_t)(bd_calling_original && bd_suppress && result && bd_int(result,0x10)==0 ? NULL : result);
-+    } else if (param == 2) { bd_hide_all(); bd_battle = 1; }
-+    else if (param == 3) { bd_clear_all("scene transition"); bd_zone = -1; }
++    } else if (param == 2) {
++        bd_suspend_for_battle();
++    } else if (param == 3) {
++        int zone = BD_FN(0x2ceea50, int, void *)(NULL);
++        if (bd_battle && zone == bd_zone && bd_battle_result != BD_BATTLE_LOSE) {
++            bd_returning = 1;
++        } else {
++            bd_clear_all("scene transition");
++            bd_zone = -1;
++        }
++    } else if (param == 4 && bd_battle && registers[0]) {
++        // EncountTools.OnPostBattle receives the native BATTLE_SETUP_PARAM.
++        bd_battle_result = bd_int((void *)registers[0], 0xd4);
++        if (bd_trace) LOG("[surface] battle outcome result=%d target=%d", bd_battle_result, bd_battle_symbol);
++    }
 +}
 +
 +__attribute__((constructor)) static void bd_surface_attach(void) {
@@ -806,5 +935,77 @@
 +        if (limit < *ceiling) return limit + 1;
 +    }
 +    return limit;
++}
++#endif
+--- /dev/null
++++ b/dm/host/bd_cry.h
+@@ -0,0 +1,69 @@
++#ifndef BD_CRY_H
++#define BD_CRY_H
++#include <stdint.h>
++
++enum { BD_CRY_CELLS = 32768, BD_CRY_PATCHES = 512, BD_CRY_SPECIES = 493 };
++typedef struct { int x, z, level, patch; } bd_cry_cell;
++typedef struct {
++    bd_cry_cell cells[BD_CRY_CELLS];
++    unsigned frontier[BD_CRY_CELLS];
++    uint64_t heard[BD_CRY_PATCHES + 1][8];
++    unsigned head, tail;
++    int patches;
++} bd_cry_map;
++
++static unsigned bd_cry_slot(bd_cry_map *map, int x, int z, int level) {
++    unsigned hash = (unsigned)x * 73856093u ^ (unsigned)z * 19349663u ^ (unsigned)level * 83492791u;
++    for (unsigned probe = 0; probe < BD_CRY_CELLS; probe++) {
++        unsigned i = (hash + probe) & (BD_CRY_CELLS - 1);
++        const bd_cry_cell *cell = &map->cells[i];
++        if (!cell->patch || (cell->x == x && cell->z == z && cell->level == level)) return i;
++    }
++    return BD_CRY_CELLS;
++}
++
++// A second grass seed waits until the active search has classified its tile
++// or finished. A single connected patch can never be split by spawn order.
++static int bd_cry_patch(bd_cry_map *map, int x, int z, int level, int expand) {
++    unsigned slot = bd_cry_slot(map, x, z, level);
++    if (slot == BD_CRY_CELLS) return 0;
++    bd_cry_cell *cell = &map->cells[slot];
++    if (cell->patch > 0) return cell->patch;
++    if ((expand && map->head < map->tail) || map->patches >= BD_CRY_PATCHES) return 0;
++    *cell = (bd_cry_cell){x, z, level, ++map->patches};
++    if (expand) {
++        map->head = 0;
++        map->tail = 1;
++        map->frontier[0] = slot;
++    }
++    return cell->patch;
++}
++
++typedef int (*bd_cry_grass)(int x, int z, int level);
++static void bd_cry_expand(bd_cry_map *map, bd_cry_grass grass, unsigned budget) {
++    static const int neighbors[][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
++    while (budget-- && map->head < map->tail) {
++        bd_cry_cell here = map->cells[map->frontier[map->head++]];
++        for (unsigned i = 0; i < 4; i++) {
++            int x = here.x + neighbors[i][0], z = here.z + neighbors[i][1];
++            unsigned slot = bd_cry_slot(map, x, z, here.level);
++            if (slot == BD_CRY_CELLS || map->cells[slot].patch) continue;
++            int patch = grass(x, z, here.level) ? here.patch : -1;
++            map->cells[slot] = (bd_cry_cell){x, z, here.level, patch};
++            if (patch > 0) map->frontier[map->tail++] = slot;
++        }
++    }
++}
++
++static int bd_cry_first(bd_cry_map *map, int patch, int species) {
++    uint64_t mask = UINT64_C(1) << (species % 64);
++    uint64_t *heard = &map->heard[patch][species / 64];
++    if (*heard & mask) return 0;
++    *heard |= mask;
++    return 1;
++}
++
++static void bd_cry_rearm(bd_cry_map *map, int patch, int species) {
++    map->heard[patch][species / 64] &= ~(UINT64_C(1) << (species % 64));
 +}
 +#endif

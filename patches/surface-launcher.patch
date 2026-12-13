@@ -7,7 +7,7 @@
 +DM_SURFACE_ENCOUNTERS	choice	original=Original random encounters,route205=Visible wild encounters	route205	fixups:SURFACE_ENCOUNTERS	Game	Encounter mode	Use visible wild Pokemon on ordinary encounter terrain.	level=basic
 +DM_SURFACE_ADAPTIVE	toggle	-	1	fixups:SURFACE_ENCOUNTERS	Game	Adaptive encounter count	Adjusts visible wild Pokemon to target 30 fps.	level=basic;needs=DM_SURFACE_ENCOUNTERS=route205
 +DM_SURFACE_COUNT	choice	1=1,2=2,3=3,4=4,6=6,8=8,12=12	6	fixups:SURFACE_ENCOUNTERS	Game	Nearby wild Pokemon	Sets the upper limit with adaptive count on, or the fixed number with it off.	level=basic;needs=DM_SURFACE_ENCOUNTERS=route205
-+DM_SURFACE_CRY	toggle	-	1	fixups:SURFACE_ENCOUNTERS	Game	Wild Pokemon cries	Nearby wild Pokemon occasionally cry when they appear.	level=basic;needs=DM_SURFACE_ENCOUNTERS=route205
++DM_SURFACE_CRY	toggle	-	1	fixups:SURFACE_ENCOUNTERS	Game	Wild Pokemon cries	A species cries when it first appears in a patch and when it returns after the last one is caught or defeated.	level=basic;needs=DM_SURFACE_ENCOUNTERS=route205
 +DM_SURFACE_SCALE	choice	1=Original size,1.5=1.5x,2=2x	1	fixups:SURFACE_ENCOUNTERS	Game	Wild Pokemon display size	Enlarges surface encounter models for visibility in grass. Keeps the relative size of each species. Applies when starting the game.	level=basic
  DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		level=basic
  DM_PRESENT_UPSCALE	choice	off=Standard,metalfx=MetalFX	off	always	Game	Upscaling	Uses more GPU time and can increase heat.
@@ -32,7 +32,7 @@
 +        "Adjusts visible wild Pokemon to target 30 fps.": "\u{6309}\u{5e27}\u{7387}\u{8c03}\u{6574}\u{660e}\u{96f7}\u{6570}\u{91cf}\u{ff0c}\u{76ee}\u{6807}\u{4e3a} 30 \u{5e27}\u{3002}",
 +        "Sets the upper limit with adaptive count on, or the fixed number with it off.": "\u{5f00}\u{542f}\u{81ea}\u{9002}\u{5e94}\u{65f6}\u{4f5c}\u{4e3a}\u{4e0a}\u{9650}\u{ff0c}\u{5173}\u{95ed}\u{65f6}\u{4f7f}\u{7528}\u{56fa}\u{5b9a}\u{6570}\u{91cf}\u{3002}",
 +        "Wild Pokemon cries": "\u{660e}\u{96f7}\u{53eb}\u{58f0}",
-+        "Nearby wild Pokemon occasionally cry when they appear.": "\u{9644}\u{8fd1}\u{7684}\u{91ce}\u{751f}\u{5b9d}\u{53ef}\u{68a6}\u{51fa}\u{73b0}\u{65f6}\u{ff0c}\u{5076}\u{5c14}\u{4f1a}\u{53d1}\u{51fa}\u{53eb}\u{58f0}\u{3002}",
++        "A species cries when it first appears in a patch and when it returns after the last one is caught or defeated.": "\u{540c}\u{4e00}\u{7247}\u{8349}\u{4e1b}\u{91cc}\u{ff0c}\u{67d0}\u{79cd}\u{5b9d}\u{53ef}\u{68a6}\u{9996}\u{6b21}\u{51fa}\u{73b0}\u{65f6}\u{4f1a}\u{53eb}\u{3002}\u{6700}\u{540e}\u{4e00}\u{53ea}\u{88ab}\u{6355}\u{83b7}\u{6216}\u{51fb}\u{8d25}\u{540e}\u{ff0c}\u{518d}\u{51fa}\u{73b0}\u{65f6}\u{4f1a}\u{53eb}\u{3002}",
          "Frame rate": "目标帧率",
          "30 fps": "30 帧/秒",
          "60 fps": "60 帧/秒",
