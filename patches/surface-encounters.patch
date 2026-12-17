@@ -12,7 +12,7 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,794 @@
+@@ -0,0 +1,911 @@
 +// Visible encounters on ordinary land and surf terrain in the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
@@ -25,7 +25,8 @@
 +#include <limits.h>
 +enum { BD_SURFACE_OBS = 36, BD_SURFACE_MAX = 12 };
 +enum { BD_LAND = 0, BD_SURF = 1 };
-+enum { BD_BATTLE_UNKNOWN = -1, BD_BATTLE_LOSE = 0, BD_BATTLE_WIN = 1, BD_BATTLE_CAPTURE = 5 };
++enum { BD_BATTLE_UNKNOWN = -1, BD_BATTLE_LOSE = 0, BD_BATTLE_WIN = 1, BD_BATTLE_ESCAPE = 3, BD_BATTLE_CAPTURE = 5 };
++static const float bd_flee_speed = 3.6f, bd_flee_duration = 1.15f, bd_flee_shrink_start = 0.38f;
 +typedef struct { int x, y; } bd_grid;
 +typedef struct { float x, y; } bd_vec2;
 +typedef struct { bd_vec3 point, normal; unsigned face; float distance, uv[2]; int collider; } bd_hit;
@@ -34,9 +35,9 @@
 +    bd_vec3 position;
 +    bd_roam roam;
 +    int mons, level, loaded;
-+    int persistent, contact_blocked, cry_pending, cry_patch;
++    int persistent, contact_blocked, cry_pending, cry_patch, fleeing;
 +    int idle_index, walk_index, playing;
-+    float scale;
++    float scale, flee_time;
 +    uint64_t requested, ready;
 +} bd_symbol;
 +static uint8_t *bd_base;
@@ -51,7 +52,7 @@
 +static bd_density_sample bd_density;
 +static float bd_visual_scale = 1.0f;
 +static uint64_t bd_next_spawn, bd_next_trace, bd_last_tick, bd_cooldown_until;
-+static uint32_t bd_entity_type;
++static uint32_t bd_entity_type, bd_collider_type;
 +static int bd_obstacle_mask;
 +static bd_vec3 bd_player_position;
 +static const char *bd_position_failure;
@@ -227,10 +228,10 @@
 +            bd_vec3 edge={center.x+side*direction.z*0.24f,center.y,center.z-side*direction.x*0.24f};
 +            if (!bd_valid_terrain(&edge,center.y)) return 0;
 +        }
-+        if (bd_distance2(center,bd_player_position)<1.44f && fabsf(center.y-bd_player_position.y)<0.7f) return 0;
++        if ((!self || !self->fleeing) && bd_distance2(center,bd_player_position)<1.44f && fabsf(center.y-bd_player_position.y)<0.7f) return 0;
 +        for (int j=0;j<BD_SURFACE_MAX;j++) {
 +            bd_symbol *other=&bd_symbols[j];
-+            if (other!=self && other->mons && bd_distance2(center,other->position)<0.81f && fabsf(center.y-other->position.y)<0.7f) return 0;
++            if (other!=self && other->mons && !other->fleeing && bd_distance2(center,other->position)<0.81f && fabsf(center.y-other->position.y)<0.7f) return 0;
 +        }
 +        to->y=center.y;
 +    }
@@ -481,10 +482,113 @@
 +        symbol->playing=index;
 +    }
 +}
++static int bd_disable_flee_colliders(void *object) {
++    // UnityEngine.Collider also covers CharacterController's native capsule.
++    if (!bd_collider_type) {
++        void *name = bd_string("UnityEngine.Collider, UnityEngine.PhysicsModule");
++        bd_collider_type = bd_keep(BD_FN(0x2b1e1d0, void *, void *, void *)(name, NULL));
++    }
++    if (!bd_collider_type) return -1;
++    // GameObject.GetComponentsInChildren(Type, includeInactive).
++    void *colliders = BD_FN(0x26b1710, void *, void *, void *, int, void *)
++        (object, bd_get(bd_collider_type), 1, NULL);
++    if (!colliders) return -1;
++    int count = bd_int(colliders, 0x18);
++    for (int i = 0; i < count; i++) {
++        void *collider = bd_ptr(colliders, 0x20 + i * sizeof(void *));
++        if (bd_alive(collider)) BD_FN(0x2c1c600, void, void *, int, void *)(collider, 0, NULL);
++    }
++    return count;
++}
++static void bd_start_flee(bd_symbol *symbol, void *object) {
++    int colliders = bd_disable_flee_colliders(object);
++    if (colliders < 0) {
++        BD_FN(0x26b19c0, void, void *, int, void *)(object, 0, NULL);
++        bd_clear_symbol(symbol);
++        LOG("[surface] escape model hidden: collider lookup failed");
++        return;
++    }
++    symbol->fleeing = 1;
++    symbol->cry_pending = 0;
++    symbol->roam.walking = 0;
++    symbol->roam.target = symbol->position;
++    bd_drop(&symbol->party);
++
++    float x = symbol->position.x - bd_player_position.x;
++    float z = symbol->position.z - bd_player_position.z;
++    float away = x*x + z*z > 0.01f ? atan2f(x, z) : symbol->roam.yaw * 0.0174532925f;
++    static const float angles[] = {0.0f, 0.70f, -0.70f, 1.40f, -1.40f};
++    static const float distances[] = {3.0f, 1.6f, 0.55f};
++    for (unsigned d = 0; d < sizeof distances / sizeof *distances && !symbol->roam.walking; d++) {
++        for (unsigned a = 0; a < sizeof angles / sizeof *angles; a++) {
++            float angle = away + angles[a];
++            bd_vec3 target = symbol->position;
++            target.x += distances[d] * sinf(angle);
++            target.z += distances[d] * cosf(angle);
++            if (!bd_path(symbol, symbol->position, &target)) continue;
++            symbol->roam.target = target;
++            symbol->roam.yaw = angle * 57.2957795f;
++            symbol->roam.walking = 1;
++            void *entity = bd_get(symbol->entity);
++            BD_FN(0x1d67790, void, void *, float, void *)(entity, symbol->roam.yaw, NULL);
++            break;
++        }
++    }
++    bd_animate(symbol, symbol->roam.walking);
++    void *animation = bd_get(symbol->animation);
++    if (animation && symbol->roam.walking)
++        BD_FN(0x211f370, void, void *, float, void *)(animation, 1.8f, NULL);
++    LOG("[surface] escape started species=%d colliders=%d at=%.2f,%.2f,%.2f player=%.2f,%.2f target=%.2f,%.2f",
++        symbol->mons, colliders, symbol->position.x, symbol->position.y, symbol->position.z,
++        bd_player_position.x, bd_player_position.z, symbol->roam.target.x, symbol->roam.target.z);
++}
++static void bd_update_flee(bd_symbol *symbol, float dt) {
++    if (!(dt > 0.0f)) return;
++    dt = fminf(dt, 0.1f);
++    float previous_time = symbol->flee_time;
++    symbol->flee_time += dt;
++    if (symbol->flee_time >= bd_flee_duration) {
++        LOG("[surface] escape finished species=%d at=%.2f,%.2f,%.2f player=%.2f,%.2f",
++            symbol->mons, symbol->position.x, symbol->position.y, symbol->position.z,
++            bd_player_position.x, bd_player_position.z);
++        bd_clear_symbol(symbol);
++        return;
++    }
++    if (symbol->roam.walking) {
++        bd_vec3 next = symbol->position;
++        float x = symbol->roam.target.x - next.x, z = symbol->roam.target.z - next.z;
++        float distance = sqrtf(x*x + z*z);
++        if (distance > 0.02f) {
++            float step = fminf(distance, bd_flee_speed * dt) / distance;
++            next.x += x * step;
++            next.z += z * step;
++            if (bd_path(symbol, symbol->position, &next)) {
++                void *entity = bd_get(symbol->entity);
++                BD_FN(0x1d67740, void, void *, bd_vec3, void *)(entity, next, NULL);
++                symbol->position = next;
++            } else {
++                symbol->roam.walking = 0;
++            }
++        } else {
++            symbol->roam.walking = 0;
++        }
++        bd_animate(symbol, symbol->roam.walking);
++    }
++    if (symbol->flee_time > bd_flee_shrink_start) {
++        float remaining = (bd_flee_duration - symbol->flee_time) / (bd_flee_duration - bd_flee_shrink_start);
++        float size = symbol->scale * remaining * remaining * (3.0f - 2.0f * remaining);
++        bd_vec3 scale = {size, size, size};
++        void *transform = bd_get(symbol->transform);
++        BD_FN(0x299e060, void, void *, bd_vec3 *, void *)(transform, &scale, NULL);
++        if (bd_trace && previous_time < 0.70f && symbol->flee_time >= 0.70f)
++            LOG("[surface] escape shrinking species=%d scale=%.3f at=%.2f,%.2f player=%.2f,%.2f",
++                symbol->mons, size, symbol->position.x, symbol->position.z, bd_player_position.x, bd_player_position.z);
++    }
++}
 +static void bd_pause(void) {
 +    bd_last_tick=0;
 +    bd_density=(bd_density_sample){0};
-+    for (int i=0;i<BD_SURFACE_MAX;i++) if (bd_symbols[i].loaded) bd_animate(&bd_symbols[i],0);
++    for (int i=0;i<BD_SURFACE_MAX;i++) if (bd_symbols[i].loaded && !bd_symbols[i].fleeing) bd_animate(&bd_symbols[i],0);
 +}
 +static void bd_suspend_for_battle(void) {
 +    if (bd_battle) return;
@@ -493,6 +597,10 @@
 +    bd_suppress = 0;
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) {
 +        bd_symbol *symbol = &bd_symbols[i];
++        if (symbol->fleeing) {
++            bd_clear_symbol(symbol);
++            continue;
++        }
 +        if (!symbol->loaded) continue;
 +        void *object = bd_get(symbol->object);
 +        if (!bd_alive(object)) continue;
@@ -512,7 +620,7 @@
 +    if (!patch || !species) return;
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) {
 +        bd_symbol *other = &bd_symbols[i];
-+        if (other->mons != species) continue;
++        if (other->mons != species || other->fleeing) continue;
 +        if (other->cry_patch == patch) return;
 +        if (!other->cry_patch) {
 +            other->cry_patch = bd_symbol_patch(other);
@@ -526,7 +634,7 @@
 +    int consumed = bd_battle_symbol >= 0 &&
 +                   (bd_battle_result == BD_BATTLE_WIN || bd_battle_result == BD_BATTLE_CAPTURE);
 +    if (consumed) bd_consume_battle_symbol();
-+    int reused = 0, missing = 0;
++    int reused = 0, missing = 0, fleeing = 0;
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) {
 +        bd_symbol *symbol = &bd_symbols[i];
 +        if (!symbol->loaded) continue;
@@ -539,6 +647,11 @@
 +        BD_FN(0x26b19c0, void, void *, int, void *)(object, 1, NULL);
 +        // OnEnable recreates native animation playables on the retained model.
 +        symbol->playing = -1;
++        if (i == bd_battle_symbol && bd_battle_result == BD_BATTLE_ESCAPE) {
++            bd_start_flee(symbol, object);
++            fleeing = symbol->fleeing;
++            continue;
++        }
 +        bd_animate(symbol, symbol->roam.walking);
 +        symbol->ready = now;
 +        if (i == bd_battle_symbol) symbol->contact_blocked = 1;
@@ -553,8 +666,8 @@
 +    bd_last_tick = 0;
 +    bd_density = (bd_density_sample){0};
 +    bd_next_spawn = bd_cooldown_until = now + 2500000000ull;
-+    LOG("[surface] battle return result=%d reused=%d consumed=%d missing=%d",
-+        bd_battle_result, reused, consumed, missing);
++    LOG("[surface] battle return result=%d reused=%d consumed=%d missing=%d fleeing=%d",
++        bd_battle_result, reused, consumed, missing, fleeing);
 +    bd_reset_battle();
 +}
 +static int bd_repel_level(void) {
@@ -613,7 +726,7 @@
 +    float distance = -1.0f;
 +    for (int i = 0; i < BD_SURFACE_MAX; i++) {
 +        bd_symbol *symbol = &bd_symbols[i];
-+        if (!symbol->loaded) continue;
++        if (!symbol->loaded || symbol->fleeing) continue;
 +        float d = bd_distance2(symbol->position, bd_player_position);
 +        if (d <= distance) continue;
 +        distance = d;
@@ -716,6 +829,10 @@
 +        bd_symbol *symbol = &bd_symbols[i];
 +        bd_poll_symbol(symbol);
 +        if (symbol->loaded && !bd_alive(bd_get(symbol->object))) bd_clear_symbol(symbol);
++        if (symbol->fleeing) {
++            bd_update_flee(symbol, dt);
++            continue;
++        }
 +        if (symbol->mons && symbol->level<repel) {
 +            LOG("[surface] repel removed species=%d level=%d threshold=%d",symbol->mons,symbol->level,repel);
 +            bd_clear_symbol(symbol);
