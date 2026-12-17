@@ -12,7 +12,7 @@
  // effect when the gate returns. Exact-build display callbacks may also adjust selected saved values; gate_frame.h describes scalar SIMD lanes.
 --- /dev/null
 +++ b/dm/host/hle_bd_surface.c
-@@ -0,0 +1,911 @@
+@@ -0,0 +1,921 @@
 +// Visible encounters on ordinary land and surf terrain in the verified Brilliant Diamond build.
 +// Native entry points are mapped from the original IL2CPP tokens. Ordinary
 +// grass uses native encounter plans/party creation, with bounded field roaming.
@@ -26,6 +26,7 @@
 +enum { BD_SURFACE_OBS = 36, BD_SURFACE_MAX = 12 };
 +enum { BD_LAND = 0, BD_SURF = 1 };
 +enum { BD_BATTLE_UNKNOWN = -1, BD_BATTLE_LOSE = 0, BD_BATTLE_WIN = 1, BD_BATTLE_ESCAPE = 3, BD_BATTLE_CAPTURE = 5 };
++enum { BD_FIELD_IGNORE_PLAYER_COLLISION = 0x98 };
 +static const float bd_flee_speed = 3.6f, bd_flee_duration = 1.15f, bd_flee_shrink_start = 0.38f;
 +typedef struct { int x, y; } bd_grid;
 +typedef struct { float x, y; } bd_vec2;
@@ -201,15 +202,21 @@
 +    position->y=hit.point.y;
 +    return 1;
 +}
-+static int bd_valid_terrain(bd_vec3 *position, float height) {
++static int bd_valid_terrain(bd_vec3 *position, float height, int fleeing) {
 +    // Surf symbols stay on the current water plane. The tile and sweep tests
 +    // keep them away from banks, waterfall transitions and solid objects.
 +    if (bd_habitat == BD_LAND && !bd_ground(position, height)) return 0;
 +    bd_grid grid = BD_FN(0x1d54ae0, bd_grid, bd_vec3, void *)(*position, NULL);
++    if (fleeing && bd_habitat == BD_LAND) {
++        int code = 0, stop = 0;
++        BD_FN(0x2cd3b60, void, bd_grid, int *, int *, int, void *)(grid, &code, &stop, 0, NULL);
++        return !stop && !BD_FN(0x21267d0, int, int, void *)(code, NULL);
++    }
 +    return bd_encounter_tile(grid, bd_habitat, NULL);
 +}
 +static int bd_path(void *context, bd_vec3 from, bd_vec3 *to) {
 +    bd_symbol *self=context;
++    int fleeing = self && self->fleeing;
 +    float length=sqrtf(bd_distance2(from,*to));
 +    if (!isfinite(length)) return 0;
 +    bd_vec3 direction={0,0,0};
@@ -222,13 +229,13 @@
 +    for (int k=1;k<=samples;k++) {
 +        float t=(float)k/samples;
 +        bd_vec3 center={from.x+(to->x-from.x)*t,from.y,from.z+(to->z-from.z)*t};
-+        if (!bd_valid_terrain(&center,from.y)) return 0;
++        if (!bd_valid_terrain(&center, from.y, fleeing)) return 0;
 +        // A nonzero footprint prevents clipping along terrain edges.
 +        for (int side=-1;side<=1;side+=2) {
 +            bd_vec3 edge={center.x+side*direction.z*0.24f,center.y,center.z-side*direction.x*0.24f};
-+            if (!bd_valid_terrain(&edge,center.y)) return 0;
++            if (!bd_valid_terrain(&edge, center.y, fleeing)) return 0;
 +        }
-+        if ((!self || !self->fleeing) && bd_distance2(center,bd_player_position)<1.44f && fabsf(center.y-bd_player_position.y)<0.7f) return 0;
++        if (!fleeing && bd_distance2(center,bd_player_position)<1.44f && fabsf(center.y-bd_player_position.y)<0.7f) return 0;
 +        for (int j=0;j<BD_SURFACE_MAX;j++) {
 +            bd_symbol *other=&bd_symbols[j];
 +            if (other!=self && other->mons && !other->fleeing && bd_distance2(center,other->position)<0.81f && fabsf(center.y-other->position.y)<0.7f) return 0;
@@ -501,6 +508,10 @@
 +    return count;
 +}
 +static void bd_start_flee(bd_symbol *symbol, void *object) {
++    // FieldPlayerEntity.OnLateUpdate also resolves character contacts in
++    // software using this inherited FieldObjectEntity flag.
++    void *entity = bd_get(symbol->entity);
++    ((uint8_t *)entity)[BD_FIELD_IGNORE_PLAYER_COLLISION] = 1;
 +    int colliders = bd_disable_flee_colliders(object);
 +    if (colliders < 0) {
 +        BD_FN(0x26b19c0, void, void *, int, void *)(object, 0, NULL);
@@ -529,7 +540,6 @@
 +            symbol->roam.target = target;
 +            symbol->roam.yaw = angle * 57.2957795f;
 +            symbol->roam.walking = 1;
-+            void *entity = bd_get(symbol->entity);
 +            BD_FN(0x1d67790, void, void *, float, void *)(entity, symbol->roam.yaw, NULL);
 +            break;
 +        }
@@ -538,8 +548,8 @@
 +    void *animation = bd_get(symbol->animation);
 +    if (animation && symbol->roam.walking)
 +        BD_FN(0x211f370, void, void *, float, void *)(animation, 1.8f, NULL);
-+    LOG("[surface] escape started species=%d colliders=%d at=%.2f,%.2f,%.2f player=%.2f,%.2f target=%.2f,%.2f",
-+        symbol->mons, colliders, symbol->position.x, symbol->position.y, symbol->position.z,
++    LOG("[surface] escape started species=%d colliders=%d ignore_player=%d at=%.2f,%.2f,%.2f player=%.2f,%.2f target=%.2f,%.2f",
++        symbol->mons, colliders, ((uint8_t *)entity)[BD_FIELD_IGNORE_PLAYER_COLLISION], symbol->position.x, symbol->position.y, symbol->position.z,
 +        bd_player_position.x, bd_player_position.z, symbol->roam.target.x, symbol->roam.target.z);
 +}
 +static void bd_update_flee(bd_symbol *symbol, float dt) {
